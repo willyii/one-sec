@@ -18,6 +18,7 @@ DEFAULT_CACHE_DIR = Path(".one-sec-cache")
 DEFAULT_SELECT_MODE = "auto"
 VALID_SELECT_MODES: tuple[str, ...] = ("auto", "contact-sheet", "video")
 DEFAULT_SHORT_THRESHOLD_SEC = 2.0
+DEFAULT_WORKERS = 4
 
 # Ordered font fallback chain favoring CJK + Latin coverage on macOS,
 # with cross-platform fallbacks for Linux and Windows.

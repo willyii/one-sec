@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from one_sec.config import DEFAULT_WORKERS
 from one_sec.manifest import (
     Candidate,
     DayEntry,
@@ -60,7 +63,50 @@ def discover_videos(inbox_dir: Path) -> list[Path]:
     return found
 
 
-def scan_inbox(inbox_dir: Path, manifest_path: Path) -> ScanResult:
+def _inspect_video(
+    video_path: Path,
+    inbox_dir: Path,
+    known_hashes: frozenset[str],
+) -> tuple[str, str, Candidate | None, str | None, str | None]:
+    """Hash and probe a single video. Returns (rel_path, status, candidate, day_date, error)."""
+    rel_path = video_path.relative_to(inbox_dir).as_posix()
+    try:
+        digest = compute_sha256(video_path)
+    except OSError as exc:
+        return rel_path, "error", None, None, str(exc)
+
+    if digest in known_hashes:
+        return rel_path, "duplicate", None, None, None
+
+    try:
+        meta = probe_video(video_path)
+        day_date, captured_at = extract_capture_date(
+            video_path,
+            meta.creation_time,
+            root_dir=inbox_dir,
+        )
+    except (MediaError, OSError) as exc:
+        return rel_path, "error", None, None, str(exc)
+
+    candidate = Candidate(
+        path=rel_path,
+        sha256=digest,
+        duration_sec=meta.duration_sec,
+        width=meta.width,
+        height=meta.height,
+        has_audio=meta.has_audio,
+        captured_at=captured_at,
+    )
+    return rel_path, "ok", candidate, day_date, None
+
+
+def scan_inbox(
+    inbox_dir: Path,
+    manifest_path: Path,
+    *,
+    workers: int = DEFAULT_WORKERS,
+    on_progress: Callable[[str], None] | None = None,
+) -> ScanResult:
     """Scan `inbox_dir` and non-destructively merge new candidates into `manifest_path`."""
     if not inbox_dir.is_dir():
         raise FileNotFoundError(f"Inbox directory does not exist: {inbox_dir}")
@@ -72,46 +118,58 @@ def scan_inbox(inbox_dir: Path, manifest_path: Path) -> ScanResult:
 
     manifest.inbox_dir = str(inbox_dir)
     known_hashes = manifest.known_hashes()
+    frozen_known = frozenset(known_hashes)
 
     result = ScanResult()
     videos = discover_videos(inbox_dir)
+    total = len(videos)
+    if total == 0:
+        result.days_total = len(manifest.days)
+        save_manifest(manifest, manifest_path)
+        return result
 
-    for video_path in videos:
+    effective_workers = max(1, min(workers, total))
+    inspected: dict[int, tuple[str, str, Candidate | None, str | None, str | None]] = {}
+
+    if effective_workers == 1:
+        for idx, video_path in enumerate(videos):
+            item = _inspect_video(video_path, inbox_dir, frozen_known)
+            inspected[idx] = item
+            if on_progress:
+                rel_path, status, _, day_date, _ = item
+                detail = day_date if status == "ok" else status
+                on_progress(f"  [scan {idx + 1}/{total}] {rel_path} ({detail})")
+    else:
+        completed = 0
+        with ThreadPoolExecutor(max_workers=effective_workers) as pool:
+            future_to_idx = {
+                pool.submit(_inspect_video, video_path, inbox_dir, frozen_known): idx
+                for idx, video_path in enumerate(videos)
+            }
+            for future in as_completed(future_to_idx):
+                idx = future_to_idx[future]
+                item = future.result()
+                inspected[idx] = item
+                completed += 1
+                if on_progress:
+                    rel_path, status, _, day_date, _ = item
+                    detail = day_date if status == "ok" else status
+                    on_progress(f"  [scan {completed}/{total}] {rel_path} ({detail})")
+
+    # Merge in deterministic sorted order and deduplicate within this scan batch.
+    for idx in range(total):
+        rel_path, status, candidate, day_date, err = inspected[idx]
         result.scanned += 1
-        rel_path = video_path.relative_to(inbox_dir).as_posix()
-
-        try:
-            digest = compute_sha256(video_path)
-        except OSError as exc:
-            logger.warning("Failed to hash %s: %s", rel_path, exc)
-            result.errors.append((rel_path, str(exc)))
+        if status == "error":
+            logger.warning("Skipping unreadable media %s: %s", rel_path, err)
+            result.errors.append((rel_path, err or "Unknown error"))
             continue
-
-        if digest in known_hashes:
+        if status == "duplicate" or candidate is None or day_date is None:
             result.skipped_duplicates += 1
             continue
-
-        try:
-            meta = probe_video(video_path)
-            day_date, captured_at = extract_capture_date(
-                video_path,
-                meta.creation_time,
-                root_dir=inbox_dir,
-            )
-        except (MediaError, OSError) as exc:
-            logger.warning("Skipping unreadable media %s: %s", rel_path, exc)
-            result.errors.append((rel_path, str(exc)))
+        if candidate.sha256 in known_hashes:
+            result.skipped_duplicates += 1
             continue
-
-        candidate = Candidate(
-            path=rel_path,
-            sha256=digest,
-            duration_sec=meta.duration_sec,
-            width=meta.width,
-            height=meta.height,
-            has_audio=meta.has_audio,
-            captured_at=captured_at,
-        )
 
         day_entry = manifest.days.get(day_date)
         if day_entry is None:
@@ -119,7 +177,7 @@ def scan_inbox(inbox_dir: Path, manifest_path: Path) -> ScanResult:
             manifest.days[day_date] = day_entry
 
         day_entry.candidates.append(candidate)
-        known_hashes.add(digest)
+        known_hashes.add(candidate.sha256)
         result.added += 1
 
     result.days_total = len(manifest.days)

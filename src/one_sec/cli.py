@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import threading
 from pathlib import Path
 from typing import Sequence
 
@@ -12,6 +13,7 @@ from one_sec.config import (
     DEFAULT_MANIFEST_PATH,
     DEFAULT_OUTPUT_PATH,
     DEFAULT_SELECT_MODE,
+    DEFAULT_WORKERS,
     VALID_SELECT_MODES,
     load_config,
 )
@@ -45,6 +47,12 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_MANIFEST_PATH,
         help=f"Path to manifest.json (default: {DEFAULT_MANIFEST_PATH}).",
+    )
+    p_scan.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"Max parallel workers for hashing/probing (default: {DEFAULT_WORKERS}).",
     )
 
     # one-sec select
@@ -98,6 +106,12 @@ def _build_parser() -> argparse.ArgumentParser:
             "(default: ONE_SEC_SHORT_THRESHOLD_SEC or 2.0)."
         ),
     )
+    p_select.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"Max parallel workers across days (default: {DEFAULT_WORKERS}).",
+    )
 
     # one-sec render
     p_render = subparsers.add_parser(
@@ -138,6 +152,12 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Directory for cached normalized per-day segments (default: .one-sec-cache).",
+    )
+    p_render.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"Max parallel FFmpeg workers across days (default: {DEFAULT_WORKERS}).",
     )
 
     # one-sec build
@@ -215,16 +235,36 @@ def _build_parser() -> argparse.ArgumentParser:
             "(default: ONE_SEC_SHORT_THRESHOLD_SEC or 2.0)."
         ),
     )
+    p_build.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"Max parallel workers across scan/select/render (default: {DEFAULT_WORKERS}).",
+    )
 
     return parser
 
 
+_PRINT_LOCK = threading.Lock()
+
+
+def _print_progress(message: str) -> None:
+    with _PRINT_LOCK:
+        print(message, flush=True)
+
+
 def _cmd_scan(args: argparse.Namespace) -> int:
-    result = scan_inbox(args.inbox_dir, args.manifest)
+    result = scan_inbox(
+        args.inbox_dir,
+        args.manifest,
+        workers=args.workers,
+        on_progress=_print_progress,
+    )
     print(
         f"Scanned {result.scanned} file(s): "
         f"{result.added} added, {result.skipped_duplicates} duplicate(s) skipped, "
-        f"{result.days_total} day(s) in {args.manifest}."
+        f"{result.days_total} day(s) in {args.manifest}.",
+        flush=True,
     )
     for rel_path, err in result.errors:
         print(f"  [error] {rel_path}: {err}", file=sys.stderr)
@@ -245,6 +285,8 @@ def _cmd_select(args: argparse.Namespace) -> int:
         api_key=cfg.gemini_api_key,
         mode=args.mode,
         short_threshold=cfg.short_threshold_sec,
+        workers=args.workers,
+        on_progress=_print_progress,
     )
     print(
         f"Selection complete: {result.selected} selected, {result.skipped} skipped, "
@@ -267,6 +309,8 @@ def _cmd_render(args: argparse.Namespace) -> int:
         date_to=args.date_to,
         font_override=cfg.font_path,
         cache_dir=cfg.cache_dir,
+        workers=args.workers,
+        on_progress=_print_progress,
     )
     print(
         f"Rendered {result.days_rendered} day(s) to {result.output_path} "
@@ -282,10 +326,16 @@ def _cmd_build(args: argparse.Namespace) -> int:
         cache_dir_override=args.cache_dir,
         short_threshold_override=args.short_threshold,
     )
-    scan_res = scan_inbox(args.inbox_dir, args.manifest)
+    scan_res = scan_inbox(
+        args.inbox_dir,
+        args.manifest,
+        workers=args.workers,
+        on_progress=_print_progress,
+    )
     print(
         f"[scan] {scan_res.scanned} file(s): {scan_res.added} added, "
-        f"{scan_res.skipped_duplicates} duplicate(s) skipped, {scan_res.days_total} day(s)."
+        f"{scan_res.skipped_duplicates} duplicate(s) skipped, {scan_res.days_total} day(s).",
+        flush=True,
     )
     for rel_path, err in scan_res.errors:
         print(f"  [scan error] {rel_path}: {err}", file=sys.stderr)
@@ -298,10 +348,13 @@ def _cmd_build(args: argparse.Namespace) -> int:
         api_key=cfg.gemini_api_key,
         mode=args.mode,
         short_threshold=cfg.short_threshold_sec,
+        workers=args.workers,
+        on_progress=_print_progress,
     )
     print(
         f"[select] {sel_res.selected} selected, {sel_res.skipped} skipped, "
-        f"{len(sel_res.errors)} error(s)."
+        f"{len(sel_res.errors)} error(s).",
+        flush=True,
     )
     for date_key, err in sel_res.errors:
         print(f"  [select error] {date_key}: {err}", file=sys.stderr)
@@ -313,6 +366,8 @@ def _cmd_build(args: argparse.Namespace) -> int:
         date_to=args.date_to,
         font_override=cfg.font_path,
         cache_dir=cfg.cache_dir,
+        workers=args.workers,
+        on_progress=_print_progress,
     )
     print(
         f"[render] {render_res.days_rendered} day(s) -> {render_res.output_path} "

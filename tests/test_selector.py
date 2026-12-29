@@ -195,7 +195,7 @@ def test_select_video_mode_respects_locked_and_persists_partial_success(tmp_path
         ]
     )
 
-    res = select_days(manifest_path, force=True, client=client, mode="video")
+    res = select_days(manifest_path, force=True, client=client, mode="video", workers=1)
     assert res.skipped == 1  # locked day 2026-12-26
     assert res.selected == 2  # 2026-12-27 and 2026-12-29
     assert len(res.errors) == 1

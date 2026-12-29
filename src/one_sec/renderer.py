@@ -8,10 +8,12 @@ import logging
 import os
 import subprocess
 import tempfile
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
-from one_sec.config import DEFAULT_CACHE_DIR, resolve_font_path
+from one_sec.config import DEFAULT_CACHE_DIR, DEFAULT_WORKERS, resolve_font_path
 from one_sec.manifest import (
     DEFAULT_OVERLAY_POSITION,
     VALID_OVERLAY_POSITIONS,
@@ -397,6 +399,8 @@ def render_reel(
     date_to: str | None = None,
     font_override: str | None = None,
     cache_dir: Path | None = None,
+    workers: int = DEFAULT_WORKERS,
+    on_progress: Callable[[str], None] | None = None,
 ) -> RenderResult:
     """Render all selected days (within optional date bounds) into a 16:9 30fps MP4."""
     manifest = load_manifest(manifest_path)
@@ -432,8 +436,9 @@ def render_reel(
         resolved_sources.append((day, source_path))
 
     segments: list[Path] = []
+    pending_jobs: list[tuple[DayEntry, Path, int, int, bool, Path]] = []
     cache_hits = 0
-    cache_misses = 0
+    total_days = len(resolved_sources)
 
     for day, source_path in resolved_sources:
         assert day.selected is not None
@@ -459,10 +464,26 @@ def render_reel(
             font_path=font_path,
         )
         segment_path = resolved_cache_dir / f"{day.date}_{cache_key[:16]}.mp4"
+        segments.append(segment_path)
 
         if segment_path.is_file() and segment_path.stat().st_size > 0:
             cache_hits += 1
+            if on_progress:
+                on_progress(f"  [render {cache_hits}/{total_days}] {day.date} (cached)")
         else:
+            pending_jobs.append((day, source_path, width, height, has_audio, segment_path))
+
+    cache_misses = len(pending_jobs)
+    done_count = cache_hits
+
+    if pending_jobs:
+        effective_workers = max(1, min(workers, len(pending_jobs)))
+
+        def _do_render(job: tuple[DayEntry, Path, int, int, bool, Path]) -> str:
+            day, source_path, width, height, has_audio, segment_path = job
+            assert day.selected is not None
+            if on_progress:
+                on_progress(f"  [render] rendering {day.date} ({day.selected.path})...")
             _render_segment(
                 source_path=source_path,
                 day=day,
@@ -472,10 +493,25 @@ def render_reel(
                 font_path=font_path,
                 dest_path=segment_path,
             )
-            cache_misses += 1
+            return day.date
 
-        segments.append(segment_path)
+        if effective_workers == 1:
+            for job in pending_jobs:
+                day_date = _do_render(job)
+                done_count += 1
+                if on_progress:
+                    on_progress(f"  [render {done_count}/{total_days}] {day_date} done")
+        else:
+            with ThreadPoolExecutor(max_workers=effective_workers) as pool:
+                futures = [pool.submit(_do_render, job) for job in pending_jobs]
+                for future in as_completed(futures):
+                    day_date = future.result()
+                    done_count += 1
+                    if on_progress:
+                        on_progress(f"  [render {done_count}/{total_days}] {day_date} done")
 
+    if on_progress:
+        on_progress(f"  [render] concatenating {len(segments)} segment(s) -> {out_path}...")
     _concat_segments(segments, out_path)
 
     return RenderResult(

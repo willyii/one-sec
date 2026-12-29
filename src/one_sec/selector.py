@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 import tempfile
+import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -15,6 +18,7 @@ from one_sec.config import (
     DEFAULT_MODEL,
     DEFAULT_SELECT_MODE,
     DEFAULT_SHORT_THRESHOLD_SEC,
+    DEFAULT_WORKERS,
     VALID_SELECT_MODES,
 )
 from one_sec.manifest import (
@@ -537,6 +541,8 @@ def select_days(
     client: Any | None = None,
     mode: str = DEFAULT_SELECT_MODE,
     short_threshold: float = DEFAULT_SHORT_THRESHOLD_SEC,
+    workers: int = DEFAULT_WORKERS,
+    on_progress: Callable[[str], None] | None = None,
 ) -> SelectResult:
     """Run selection across eligible days in `manifest_path`, saving atomically per day."""
     if mode not in VALID_SELECT_MODES:
@@ -588,8 +594,35 @@ def select_days(
             )
         client = _create_genai_client(api_key)
 
-    for date_key in eligible_dates:
+    total_eligible = len(eligible_dates)
+    effective_workers = max(1, min(workers, total_eligible))
+    manifest_lock = threading.Lock()
+    done_count = 0
+
+    def _run_day(date_key: str) -> tuple[str, Selection | None, str | None, str | None]:
         day = manifest.days[date_key]
+        if _is_fast_path_eligible(
+            day,
+            mode=mode,
+            short_threshold=short_threshold,
+            ai_note=ai_note,
+        ):
+            mode_label = "fast-path"
+        elif _is_single_frame_note_eligible(
+            day,
+            mode=mode,
+            short_threshold=short_threshold,
+            ai_note=ai_note,
+        ):
+            mode_label = "keyframe + ai-note"
+        elif mode == "video":
+            mode_label = f"video upload, {len(day.candidates)} clip(s)"
+        else:
+            mode_label = f"contact-sheet, {len(day.candidates)} clip(s)"
+
+        if on_progress:
+            on_progress(f"  [select] starting {date_key} ({mode_label})...")
+
         try:
             if _is_fast_path_eligible(
                 day,
@@ -629,17 +662,50 @@ def select_days(
                     inbox_dir=inbox_dir,
                     ai_note=ai_note,
                 )
+            return date_key, selection, note, None
         except Exception as exc:
-            logger.error("Failed to select clip for %s: %s", date_key, exc)
-            result.errors.append((date_key, str(exc)))
-            continue
+            return date_key, None, None, str(exc)
 
-        day.selected = selection
-        if ai_note and note is not None:
-            day.note = note
+    def _record_outcome(
+        date_key: str,
+        selection: Selection | None,
+        note: str | None,
+        err: str | None,
+    ) -> None:
+        nonlocal done_count
+        with manifest_lock:
+            done_count += 1
+            if err is not None or selection is None:
+                logger.error("Failed to select clip for %s: %s", date_key, err)
+                result.errors.append((date_key, err or "Unknown selection error"))
+                if on_progress:
+                    on_progress(
+                        f"  [select {done_count}/{total_eligible}] {date_key} FAILED: {err}"
+                    )
+                return
 
-        # Persist atomically after every completed day so partial failures never lose work.
-        save_manifest(manifest, manifest_path)
-        result.selected += 1
+            day = manifest.days[date_key]
+            day.selected = selection
+            if ai_note and note is not None:
+                day.note = note
 
+            # Persist atomically after every completed day so partial failures never lose work.
+            save_manifest(manifest, manifest_path)
+            result.selected += 1
+            if on_progress:
+                on_progress(
+                    f"  [select {done_count}/{total_eligible}] {date_key} -> "
+                    f"{selection.path} @ {selection.start_sec:.2f}s ({selection.overlay_position})"
+                )
+
+    if effective_workers == 1:
+        for date_key in eligible_dates:
+            _record_outcome(*_run_day(date_key))
+    else:
+        with ThreadPoolExecutor(max_workers=effective_workers) as pool:
+            futures = [pool.submit(_run_day, date_key) for date_key in eligible_dates]
+            for future in as_completed(futures):
+                _record_outcome(*future.result())
+
+    result.errors.sort(key=lambda item: item[0])
     return result

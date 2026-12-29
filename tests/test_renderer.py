@@ -216,6 +216,8 @@ def test_cli_scan_and_render_end_to_end(tmp_path: Path) -> None:
             str(out_path),
             "--cache-dir",
             str(cache_dir),
+            "--workers",
+            "1",
         ]
     )
     assert rc == 0
@@ -284,6 +286,8 @@ def test_cli_build_end_to_end_with_mocked_gemini(
             str(out_path),
             "--cache-dir",
             str(cache_dir),
+            "--workers",
+            "1",
         ]
     )
     assert rc == 0
