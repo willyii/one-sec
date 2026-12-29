@@ -14,7 +14,8 @@ Thumbs.db
 .env.*
 !.env.example
 
-# Personal Media & Outputs
+# Personal Media, Manifest & Outputs
+manifest.json
 media/
 clips/
 output/
