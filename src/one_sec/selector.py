@@ -1,4 +1,4 @@
-"""Gemini AI-in-the-loop clip and highlight selector (RFC-0001, RFC-0002 & RFC-0003)."""
+"""Gemini AI-in-the-loop clip and highlight selector (RFC-0001 to RFC-0004)."""
 
 from __future__ import annotations
 
@@ -377,6 +377,15 @@ def _format_threshold(threshold_sec: float) -> str:
     return _format_seconds(threshold_sec)
 
 
+def _has_note(day: DayEntry) -> bool:
+    return bool(day.note and day.note.strip())
+
+
+def _needs_ai_note(day: DayEntry, *, ai_note: bool) -> bool:
+    """Enforce note precedence: Existing/Manual > Imported Sidecar > AI Note."""
+    return ai_note and not _has_note(day)
+
+
 def _is_fast_path_eligible(
     day: DayEntry,
     *,
@@ -723,7 +732,7 @@ def select_days(
             manifest.days[date_key],
             mode=mode,
             short_threshold=resolved_threshold,
-            ai_note=ai_note,
+            ai_note=_needs_ai_note(manifest.days[date_key], ai_note=ai_note),
         )
         for date_key in eligible_dates
     )
@@ -743,18 +752,19 @@ def select_days(
 
     def _run_day(date_key: str) -> tuple[str, Selection | None, str | None, str | None]:
         day = manifest.days[date_key]
+        needs_ai_note = _needs_ai_note(day, ai_note=ai_note)
         if _is_fast_path_eligible(
             day,
             mode=mode,
             short_threshold=resolved_threshold,
-            ai_note=ai_note,
+            ai_note=needs_ai_note,
         ):
             mode_label = "fast-path"
         elif _is_single_frame_note_eligible(
             day,
             mode=mode,
             short_threshold=resolved_threshold,
-            ai_note=ai_note,
+            ai_note=needs_ai_note,
         ):
             mode_label = "keyframe + ai-note"
         elif mode == "video":
@@ -770,7 +780,7 @@ def select_days(
                 day,
                 mode=mode,
                 short_threshold=resolved_threshold,
-                ai_note=ai_note,
+                ai_note=needs_ai_note,
             ):
                 selection, note = _select_fast_path(
                     day=day,
@@ -781,7 +791,7 @@ def select_days(
                 day,
                 mode=mode,
                 short_threshold=resolved_threshold,
-                ai_note=ai_note,
+                ai_note=needs_ai_note,
             ):
                 selection, note = _select_single_frame_note(
                     client=client,
@@ -796,7 +806,7 @@ def select_days(
                     model=model,
                     day=day,
                     inbox_dir=inbox_dir,
-                    ai_note=ai_note,
+                    ai_note=needs_ai_note,
                     duration_policy=policy,
                 )
             else:
@@ -805,7 +815,7 @@ def select_days(
                     model=model,
                     day=day,
                     inbox_dir=inbox_dir,
-                    ai_note=ai_note,
+                    ai_note=needs_ai_note,
                     duration_policy=policy,
                 )
             return date_key, selection, note, None
@@ -832,7 +842,7 @@ def select_days(
 
             day = manifest.days[date_key]
             day.selected = selection
-            if ai_note and note is not None:
+            if _needs_ai_note(day, ai_note=ai_note) and note is not None:
                 day.note = note
 
             # Persist atomically after every completed day so partial failures never lose work.

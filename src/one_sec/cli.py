@@ -1,4 +1,4 @@
-"""Command-line interface for one-sec (`scan`, `select`, `render`, `build`)."""
+"""Command-line interface for one-sec (`sync`, `scan`, `select`, `render`, `build`)."""
 
 from __future__ import annotations
 
@@ -9,13 +9,27 @@ import threading
 from pathlib import Path
 from typing import Sequence
 
+from dotenv import load_dotenv
+
 from one_sec.config import (
     DEFAULT_MANIFEST_PATH,
     DEFAULT_OUTPUT_PATH,
     DEFAULT_SELECT_MODE,
     DEFAULT_WORKERS,
     VALID_SELECT_MODES,
+    VALID_SYNC_SOURCES,
     load_config,
+    resolve_inbox_dir,
+    resolve_sync_dir,
+    resolve_sync_source,
+)
+from one_sec.ingest import (
+    FolderIngestAdapter,
+    IngestError,
+    create_adapter,
+    lock_path_for,
+    sync_inbox,
+    workspace_lock,
 )
 from one_sec.manifest import ManifestError
 from one_sec.renderer import RenderError, render_reel
@@ -35,6 +49,46 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Enable verbose debug logging.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # one-sec sync
+    p_sync = subparsers.add_parser(
+        "sync",
+        help="Sync new video clips (and sidecar captions) from iCloud Drive or a folder into inbox.",
+    )
+    p_sync.add_argument(
+        "--source",
+        choices=VALID_SYNC_SOURCES,
+        default=None,
+        help="Ingestion adapter name (default: ONE_SEC_SYNC_SOURCE or icloud-drive).",
+    )
+    p_sync.add_argument(
+        "--from-dir",
+        type=Path,
+        default=None,
+        help="Override upstream source directory (overrides ONE_SEC_SYNC_DIR).",
+    )
+    p_sync.add_argument(
+        "--inbox",
+        type=Path,
+        default=None,
+        help="Local staging inbox directory (default: ONE_SEC_INBOX_DIR or media/inbox).",
+    )
+    p_sync.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST_PATH,
+        help=f"Path to manifest.json (default: {DEFAULT_MANIFEST_PATH}).",
+    )
+    p_sync.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would be synced without copying files or updating state.",
+    )
+    p_sync.add_argument(
+        "--check",
+        action="store_true",
+        help="Run preflight diagnostics on source directory, iCloud stubs, and local inbox.",
+    )
 
     # one-sec scan
     p_scan = subparsers.add_parser(
@@ -198,9 +252,26 @@ def _build_parser() -> argparse.ArgumentParser:
     # one-sec build
     p_build = subparsers.add_parser(
         "build",
-        help="Run scan -> select -> render in sequence.",
+        help="Run [sync ->] scan -> select -> render in sequence.",
     )
     p_build.add_argument("inbox_dir", type=Path, help="Directory containing raw video clips.")
+    p_build.add_argument(
+        "--sync",
+        action="store_true",
+        help="Sync upstream clips into inbox_dir before scanning.",
+    )
+    p_build.add_argument(
+        "--source",
+        choices=VALID_SYNC_SOURCES,
+        default=None,
+        help="Ingestion adapter name when --sync is enabled (default: ONE_SEC_SYNC_SOURCE or icloud-drive).",
+    )
+    p_build.add_argument(
+        "--from-dir",
+        type=Path,
+        default=None,
+        help="Override upstream source directory when --sync is enabled (overrides ONE_SEC_SYNC_DIR).",
+    )
     p_build.add_argument(
         "--manifest",
         type=Path,
@@ -323,6 +394,55 @@ def _print_progress(message: str) -> None:
         print(message, flush=True)
 
 
+def _cmd_sync(args: argparse.Namespace) -> int:
+    load_dotenv(override=False)
+    source = resolve_sync_source(args.source)
+    from_dir = resolve_sync_dir(source, args.from_dir)
+    inbox_dir = resolve_inbox_dir(args.inbox)
+
+    if args.check:
+        adapter = create_adapter(source, from_dir=from_dir, inbox_dir=inbox_dir)
+        issues = adapter.check()
+        if isinstance(adapter, FolderIngestAdapter) and from_dir.is_dir():
+            materialized, pending_cloud = adapter.inspect()
+            print(
+                f"[check] source={source} from={from_dir} inbox={inbox_dir} "
+                f"({materialized} video(s), {pending_cloud} pending .icloud stub(s)).",
+                flush=True,
+            )
+        else:
+            print(
+                f"[check] source={source} from={from_dir} inbox={inbox_dir}.",
+                flush=True,
+            )
+        for issue in issues:
+            print(f"  [issue] {issue}", file=sys.stderr)
+        if not issues:
+            print("Sync preflight check passed.", flush=True)
+            return 0
+        return 1
+
+    result = sync_inbox(
+        inbox_dir,
+        args.manifest,
+        source=source,
+        from_dir=from_dir,
+        dry_run=args.dry_run,
+        on_progress=_print_progress,
+        hold_lock=True,
+    )
+    prefix = "[dry-run] " if args.dry_run else ""
+    print(
+        f"{prefix}Sync complete ({source}): {result.fetched} fetched, "
+        f"{result.skipped} skipped, {result.pending_cloud} pending cloud, "
+        f"{len(result.errors)} error(s).",
+        flush=True,
+    )
+    for rel_path, err in result.errors:
+        print(f"  [error] {rel_path}: {err}", file=sys.stderr)
+    return 1 if result.errors else 0
+
+
 def _cmd_scan(args: argparse.Namespace) -> int:
     result = scan_inbox(
         args.inbox_dir,
@@ -405,55 +525,77 @@ def _cmd_build(args: argparse.Namespace) -> int:
         min_duration_override=args.min_duration,
         max_duration_override=args.max_duration,
     )
-    scan_res = scan_inbox(
-        args.inbox_dir,
-        args.manifest,
-        workers=args.workers,
-        on_progress=_print_progress,
-    )
-    print(
-        f"[scan] {scan_res.scanned} file(s): {scan_res.added} added, "
-        f"{scan_res.skipped_duplicates} duplicate(s) skipped, {scan_res.days_total} day(s).",
-        flush=True,
-    )
-    for rel_path, err in scan_res.errors:
-        print(f"  [scan error] {rel_path}: {err}", file=sys.stderr)
+    with workspace_lock(lock_path_for(args.manifest)):
+        sync_errors: list[tuple[str, str]] = []
+        if args.sync:
+            source = resolve_sync_source(args.source)
+            from_dir = resolve_sync_dir(source, args.from_dir)
+            sync_res = sync_inbox(
+                args.inbox_dir,
+                args.manifest,
+                source=source,
+                from_dir=from_dir,
+                on_progress=_print_progress,
+                hold_lock=False,
+            )
+            print(
+                f"[sync] ({source}) {sync_res.fetched} fetched, {sync_res.skipped} skipped, "
+                f"{sync_res.pending_cloud} pending cloud, {len(sync_res.errors)} error(s).",
+                flush=True,
+            )
+            for rel_path, err in sync_res.errors:
+                print(f"  [sync error] {rel_path}: {err}", file=sys.stderr)
+            sync_errors = sync_res.errors
 
-    sel_res = select_days(
-        args.manifest,
-        ai_note=args.ai_note,
-        force=args.force,
-        model=cfg.model,
-        api_key=cfg.gemini_api_key,
-        mode=args.mode,
-        short_threshold=cfg.short_threshold_sec,
-        duration_policy=cfg.duration_policy,
-        workers=args.workers,
-        on_progress=_print_progress,
-    )
-    print(
-        f"[select] {sel_res.selected} selected, {sel_res.skipped} skipped, "
-        f"{len(sel_res.errors)} error(s).",
-        flush=True,
-    )
-    for date_key, err in sel_res.errors:
-        print(f"  [select error] {date_key}: {err}", file=sys.stderr)
+        scan_res = scan_inbox(
+            args.inbox_dir,
+            args.manifest,
+            workers=args.workers,
+            on_progress=_print_progress,
+        )
+        print(
+            f"[scan] {scan_res.scanned} file(s): {scan_res.added} added, "
+            f"{scan_res.skipped_duplicates} duplicate(s) skipped, {scan_res.days_total} day(s).",
+            flush=True,
+        )
+        for rel_path, err in scan_res.errors:
+            print(f"  [scan error] {rel_path}: {err}", file=sys.stderr)
 
-    render_res = render_reel(
-        args.manifest,
-        args.out,
-        date_from=args.date_from,
-        date_to=args.date_to,
-        font_override=cfg.font_path,
-        cache_dir=cfg.cache_dir,
-        workers=args.workers,
-        on_progress=_print_progress,
-    )
-    print(
-        f"[render] {render_res.days_rendered} day(s) -> {render_res.output_path} "
-        f"(cache: {render_res.cache_hits} hit(s), {render_res.cache_misses} rendered)."
-    )
-    return 1 if sel_res.errors else 0
+        sel_res = select_days(
+            args.manifest,
+            ai_note=args.ai_note,
+            force=args.force,
+            model=cfg.model,
+            api_key=cfg.gemini_api_key,
+            mode=args.mode,
+            short_threshold=cfg.short_threshold_sec,
+            duration_policy=cfg.duration_policy,
+            workers=args.workers,
+            on_progress=_print_progress,
+        )
+        print(
+            f"[select] {sel_res.selected} selected, {sel_res.skipped} skipped, "
+            f"{len(sel_res.errors)} error(s).",
+            flush=True,
+        )
+        for date_key, err in sel_res.errors:
+            print(f"  [select error] {date_key}: {err}", file=sys.stderr)
+
+        render_res = render_reel(
+            args.manifest,
+            args.out,
+            date_from=args.date_from,
+            date_to=args.date_to,
+            font_override=cfg.font_path,
+            cache_dir=cfg.cache_dir,
+            workers=args.workers,
+            on_progress=_print_progress,
+        )
+        print(
+            f"[render] {render_res.days_rendered} day(s) -> {render_res.output_path} "
+            f"(cache: {render_res.cache_hits} hit(s), {render_res.cache_misses} rendered)."
+        )
+        return 1 if (sel_res.errors or sync_errors) else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -466,6 +608,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     try:
+        if args.command == "sync":
+            return _cmd_sync(args)
         if args.command == "scan":
             return _cmd_scan(args)
         if args.command == "select":
@@ -475,7 +619,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "build":
             return _cmd_build(args)
         parser.error(f"Unknown command: {args.command}")
-    except (FileNotFoundError, ValueError, ManifestError, SelectorError, RenderError) as exc:
+    except (
+        FileNotFoundError,
+        ValueError,
+        IngestError,
+        ManifestError,
+        SelectorError,
+        RenderError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

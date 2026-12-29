@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from one_sec.cli import main as cli_main
+from one_sec.ingest import ingest_state_path_for, lock_path_for, workspace_lock
 from one_sec.manifest import load_manifest
 from one_sec.scanner import scan_inbox
 from tests.conftest import make_synthetic_clip
@@ -103,3 +104,170 @@ def test_cli_select_clip_duration_2s_end_to_end_fast_path(
     assert 0.25 <= day.selected.start_sec <= 0.35
     assert day.selected.source == "auto"
     assert day.selected.ai_reason == "Short single clip (<= 3.0s); auto-centered without LLM."
+
+
+def test_cli_sync_check_healthy_and_unhealthy(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "inbox"
+    src.mkdir()
+    dst.mkdir()
+    (src / "2026-12-28_clip.mp4").write_bytes(b"video-bytes")
+
+    rc_ok = cli_main(
+        [
+            "sync",
+            "--source",
+            "folder",
+            "--from-dir",
+            str(src),
+            "--inbox",
+            str(dst),
+            "--check",
+        ]
+    )
+    assert rc_ok == 0
+    out_ok = capsys.readouterr().out
+    assert "Sync preflight check passed." in out_ok
+
+    # Add an evicted .icloud stub -> --check should exit 1 with actionable hint.
+    (src / ".IMG_0001.MOV.icloud").write_bytes(b"stub")
+    rc_warn = cli_main(
+        [
+            "sync",
+            "--source",
+            "icloud-drive",
+            "--from-dir",
+            str(src),
+            "--inbox",
+            str(dst),
+            "--check",
+        ]
+    )
+    assert rc_warn == 1
+    captured = capsys.readouterr()
+    assert "1 pending .icloud stub(s)" in captured.out
+    assert "evicted .icloud stub" in captured.err
+
+
+def test_cli_sync_dry_run_and_end_to_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "src"
+    dst = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    src.mkdir()
+    (src / "2026-12-28_clip.mp4").write_bytes(b"video-bytes")
+    (src / "2026-12-28_clip.txt").write_text("Sunny day", encoding="utf-8")
+
+    rc_dry = cli_main(
+        [
+            "sync",
+            "--source",
+            "folder",
+            "--from-dir",
+            str(src),
+            "--inbox",
+            str(dst),
+            "--manifest",
+            str(manifest_path),
+            "--dry-run",
+        ]
+    )
+    assert rc_dry == 0
+    assert "[dry-run] Sync complete" in capsys.readouterr().out
+    assert not dst.exists()
+    assert not ingest_state_path_for(manifest_path).exists()
+
+    rc_real = cli_main(
+        [
+            "sync",
+            "--source",
+            "folder",
+            "--from-dir",
+            str(src),
+            "--inbox",
+            str(dst),
+            "--manifest",
+            str(manifest_path),
+        ]
+    )
+    assert rc_real == 0
+    assert "1 fetched, 0 skipped" in capsys.readouterr().out
+    assert (dst / "2026-12-28_clip.mp4").is_file()
+    assert (dst / "2026-12-28_clip.txt").read_text(encoding="utf-8") == "Sunny day"
+
+    # Repeat run skips cleanly.
+    rc_repeat = cli_main(
+        [
+            "sync",
+            "--source",
+            "folder",
+            "--from-dir",
+            str(src),
+            "--inbox",
+            str(dst),
+            "--manifest",
+            str(manifest_path),
+        ]
+    )
+    assert rc_repeat == 0
+    assert "0 fetched, 1 skipped" in capsys.readouterr().out
+
+    # Concurrent lock contention returns exit code 1 with clear error.
+    with workspace_lock(lock_path_for(manifest_path)):
+        rc_locked = cli_main(
+            [
+                "sync",
+                "--source",
+                "folder",
+                "--from-dir",
+                str(src),
+                "--inbox",
+                str(dst),
+                "--manifest",
+                str(manifest_path),
+            ]
+        )
+    assert rc_locked == 1
+    assert "already running" in capsys.readouterr().err
+
+
+def test_cli_build_sync_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "icloud_drop"
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    out_mp4 = tmp_path / "out" / "reel.mp4"
+    cache_dir = tmp_path / "cache"
+
+    make_synthetic_clip(src / "2026-12-28_120000_clip.mp4", duration=1.5, color="teal")
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ONE_SEC_SHORT_THRESHOLD_SEC", raising=False)
+
+    rc = cli_main(
+        [
+            "build",
+            str(inbox),
+            "--sync",
+            "--source",
+            "folder",
+            "--from-dir",
+            str(src),
+            "--manifest",
+            str(manifest_path),
+            "--out",
+            str(out_mp4),
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[sync] (folder) 1 fetched, 0 skipped" in out
+    assert (inbox / "2026-12-28_120000_clip.mp4").is_file()
+    assert out_mp4.is_file()
+    assert "2026-12-28" in load_manifest(manifest_path).days

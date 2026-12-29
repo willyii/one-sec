@@ -65,6 +65,94 @@ Both `one-sec select` and `one-sec build` support configurable clip durations (w
 
 > **Tip:** In `contact-sheet` mode, `--adaptive` uses coarse visual scene-tier sizing (static scenery toward `--min-duration`, active motion toward `--max-duration`). For the most accurate audio- and motion-aware adaptive pacing, pair `--adaptive` with `--mode video`.
 
+### 4. Mobile Ingestion (`one-sec sync`) & Sidecar Captions
+
+Eliminate manual AirDropping by dropping iPhone clips into `iCloud Drive/one-sec/inbox/` and pulling them incrementally into your local workspace:
+
+```bash
+# Preflight check (verifies source folder, counts pending .icloud stubs, checks inbox)
+uv run one-sec sync --check
+
+# Preview what would be copied without mutating files or state
+uv run one-sec sync --dry-run
+
+# Sync new clips + <stem>.txt sidecars from iCloud Drive into ./media/inbox
+uv run one-sec sync
+
+# Override adapter or directories
+uv run one-sec sync --source folder --from-dir ~/Desktop/clips --inbox ./media/inbox
+
+# Full end-to-end pipeline: sync -> scan -> select -> render
+uv run one-sec build ./media/inbox --sync --out output/reel.mp4
+```
+
+| CLI Flag | Environment Variable | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--source <name>` | `ONE_SEC_SYNC_SOURCE` | `icloud-drive` | Ingestion adapter (`icloud-drive` or `folder`). |
+| `--from-dir <path>` | `ONE_SEC_SYNC_DIR` | `~/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox` | Upstream folder to pull videos and sidecars from. |
+| `--inbox <path>` | `ONE_SEC_INBOX_DIR` | `media/inbox` | Local staging inbox directory. |
+| `--dry-run` | *(CLI flag only)* | `False` | Report what would be synced without copying files or updating `.one-sec-ingest.json`. |
+| `--check` | *(CLI flag only)* | `False` | Run preflight diagnostics and exit `0` if healthy or `1` with actionable hints. |
+
+#### Sidecar Captions (`<video_stem>.txt`) & Note Precedence
+
+Place a UTF-8 text file alongside any video with the same filename stem (e.g., `2026-12-28_183000.mov` + `2026-12-28_183000.txt`). During `one-sec scan`, non-empty sidecars are whitespace-normalized, truncated to 60 characters, and imported into `DayEntry.note`.
+
+Note precedence is strictly enforced:
+
+> **Manual / Existing Note > Imported Sidecar Caption > AI Note (`--ai-note`)**
+
+`one-sec scan` never overwrites an existing note, and `one-sec select --ai-note` skips caption generation for any day that already has a note (keeping short single-clip days with mobile captions on the zero-token fast path).
+
+#### 1-Tap iOS Shortcut Setup
+
+Create a Shortcut in the Apple **Shortcuts** app (enable **Show in Share Sheet** for *Media*):
+
+1. **Receive** *Media* input from Share Sheet (or use **Select Photos** for a Home Screen button).
+2. **Get Details of Photos Media** → **Creation Date** of *Shortcut Input*.
+3. **Format Date** → Custom format `yyyy-MM-dd_HHmmss` (preserves capture date even if iOS strips QuickTime metadata on export).
+4. **Save File** → Save *Shortcut Input* to `iCloud Drive/one-sec/inbox/` with **Subpath** set to `<Formatted Date>.<File Extension>` (disable *Ask Where to Save*).
+5. *(Optional caption)* **Ask for Input** (Text, prompt `"Caption (optional)"`) → **If** *Provided Input* has any value → **Save File** (*Provided Input*) to `iCloud Drive/one-sec/inbox/` with **Subpath** `<Formatted Date>.txt`.
+
+#### Optional macOS `launchd` Automation
+
+`one-sec` works great on-demand (e.g., running `one-sec build --sync` once a month or whenever you want a fresh reel). If you prefer hands-free periodic syncing on macOS, you can optionally install a `launchd` job using `StartCalendarInterval` (which macOS safely coalesces across sleep/wake, unlike noisy `WatchPaths`):
+
+1. Save the following plist to `~/Library/LaunchAgents/com.one-sec.sync.plist` (replace `<USER>` and `<REPO_PATH>`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.one-sec.sync</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/&lt;USER&gt;/&lt;REPO_PATH&gt;</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/uv</string>
+    <string>run</string>
+    <string>one-sec</string>
+    <string>sync</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>22</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/tmp/one-sec-sync.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/one-sec-sync.err.log</string>
+</dict>
+</plist>
+```
+
+2. Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.one-sec.sync.plist`. Overlapping runs are automatically prevented by `.one-sec.lock`.
+
 ## Test
 
 ```bash

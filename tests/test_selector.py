@@ -797,3 +797,92 @@ def test_adaptive_min_equals_max_behaves_as_fixed(tmp_path: Path) -> None:
     assert sel is not None
     assert sel.duration_sec == 2.0
     assert sel.start_sec == 1.0
+
+
+# --- RFC-0004 Non-Destructive `--ai-note` Precedence & Fast-Path Preservation ---
+
+
+def test_ai_note_preserves_existing_note_and_keeps_short_clip_on_fast_path(
+    tmp_path: Path,
+) -> None:
+    """Short single-clip day with a sidecar/manual note stays on zero-token fast path."""
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    clip = make_synthetic_clip(inbox / "2026-12-28" / "short.mp4", duration=1.5, color="navy")
+    clip.with_suffix(".txt").write_text("Morning espresso walk", encoding="utf-8")
+    scan_inbox(inbox, manifest_path)
+
+    # Even with ai_note=True and api_key=None (no client), must succeed with zero Gemini calls!
+    res = select_days(manifest_path, ai_note=True, api_key=None, mode="auto")
+    assert res.selected == 1
+    assert res.errors == []
+
+    day = load_manifest(manifest_path).days["2026-12-28"]
+    assert day.selected is not None
+    assert day.selected.source == "auto"
+    assert day.note == "Morning espresso walk"
+
+
+def test_ai_note_preserves_existing_note_on_ai_selected_days_and_generates_missing(
+    tmp_path: Path,
+) -> None:
+    """Existing notes are never overwritten on AI-selected days; missing notes are generated."""
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+
+    # Day 1: short clip WITH sidecar note -> fast path (0 Gemini calls), note preserved
+    c1 = make_synthetic_clip(inbox / "2026-12-26" / "short_noted.mp4", duration=1.6, color="red")
+    c1.with_suffix(".txt").write_text("Sunset ferry ride", encoding="utf-8")
+
+    # Day 2: long clip WITH sidecar note -> contact-sheet AI selection, note preserved & not requested
+    c2 = make_synthetic_clip(inbox / "2026-12-27" / "long_noted.mp4", duration=3.5, color="green")
+    c2.with_suffix(".txt").write_text("Hike to the ridge", encoding="utf-8")
+
+    # Day 3: short clip WITHOUT note -> single-frame AI note generated
+    make_synthetic_clip(inbox / "2026-12-28" / "short_unnoted.mp4", duration=1.6, color="blue")
+
+    scan_inbox(inbox, manifest_path)
+
+    client = _FakeClient(
+        [
+            # Response for Day 2 (contact-sheet) — even if model returns a note, it must be ignored
+            {
+                "selected_index": 0,
+                "start_sec": 1.0,
+                "overlay_position": "top_right",
+                "reason": "Scenic ridge view",
+                "note": "AI hallucinated replacement note",
+            },
+            # Response for Day 3 (single-frame note)
+            {
+                "selected_index": 0,
+                "start_sec": 0.3,
+                "overlay_position": "bottom_right",
+                "reason": "Bright afternoon frame",
+                "note": "Generated AI caption",
+            },
+        ]
+    )
+
+    res = select_days(manifest_path, ai_note=True, client=client, mode="auto", workers=1)
+    assert res.selected == 3
+    assert res.errors == []
+    # Only Day 2 and Day 3 called Gemini; Day 1 took the zero-token fast path
+    assert len(client.models.calls) == 2
+
+    # Day 2 prompt must tell Gemini not to generate a note
+    day2_prompt = client.models.calls[0]["contents"][-1]
+    assert "Set `note` to null." in day2_prompt
+
+    manifest = load_manifest(manifest_path)
+    d1 = manifest.days["2026-12-26"]
+    assert d1.selected is not None and d1.selected.source == "auto"
+    assert d1.note == "Sunset ferry ride"
+
+    d2 = manifest.days["2026-12-27"]
+    assert d2.selected is not None and d2.selected.source == "ai"
+    assert d2.note == "Hike to the ridge"
+
+    d3 = manifest.days["2026-12-28"]
+    assert d3.selected is not None and d3.selected.source == "ai"
+    assert d3.note == "Generated AI caption"

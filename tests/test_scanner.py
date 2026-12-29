@@ -165,3 +165,52 @@ def test_quicktime_creationdate_wins_over_export_creation_time(
     assert meta.creation_time is not None
     day, _ = extract_capture_date(dummy, meta.creation_time, root_dir=tmp_path)
     assert day == "2026-11-05"
+
+
+def test_scan_sidecar_caption_import_normalization_truncation_and_precedence(
+    tmp_path: Path,
+) -> None:
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+
+    # Day 1: valid multi-line sidecar -> whitespace collapsed
+    clip1 = make_synthetic_clip(inbox / "2026-12-25" / "morning.mp4", color="red")
+    clip1.with_suffix(".txt").write_text("  Coffee   by\n\tthe   window  \n", encoding="utf-8")
+
+    # Day 2: >60-char sidecar -> normalized and truncated to 60 chars
+    clip2 = make_synthetic_clip(inbox / "2026-12-26" / "long_note.mov", color="green")
+    clip2.with_suffix(".txt").write_text("X" * 85, encoding="utf-8")
+
+    # Day 3: whitespace-only sidecar -> ignored (note stays None)
+    clip3 = make_synthetic_clip(inbox / "2026-12-27" / "empty_note.mp4", color="blue")
+    clip3.with_suffix(".txt").write_text("   \n\t  ", encoding="utf-8")
+
+    res = scan_inbox(inbox, manifest_path)
+    assert res.scanned == 3  # .txt sidecars are never treated as videos
+    assert res.added == 3
+    assert res.errors == []
+
+    manifest = load_manifest(manifest_path)
+    assert manifest.days["2026-12-25"].note == "Coffee by the window"
+    assert manifest.days["2026-12-26"].note == "X" * 60
+    assert manifest.days["2026-12-27"].note is None
+
+    # Manually edit Day 1's note (unlocked) and add a new clip with a competing sidecar
+    manifest.days["2026-12-25"].note = "Manual override wins"
+    save_manifest(manifest, manifest_path)
+
+    clip1b = make_synthetic_clip(inbox / "2026-12-25" / "evening.mp4", color="yellow")
+    clip1b.with_suffix(".txt").write_text("Competing sidecar caption", encoding="utf-8")
+
+    # Also add a delayed sidecar for Day 3 (which currently has note=None)
+    clip3.with_suffix(".txt").write_text("Late sidecar caption", encoding="utf-8")
+
+    res2 = scan_inbox(inbox, manifest_path)
+    assert res2.added == 1
+    assert res2.errors == []
+
+    reloaded = load_manifest(manifest_path)
+    # Existing manual note must NEVER be overwritten
+    assert reloaded.days["2026-12-25"].note == "Manual override wins"
+    # Delayed sidecar populates previously empty note
+    assert reloaded.days["2026-12-27"].note == "Late sidecar caption"

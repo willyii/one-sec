@@ -22,6 +22,7 @@ from one_sec.media import SUPPORTED_EXTENSIONS, MediaError, extract_capture_date
 logger = logging.getLogger(__name__)
 
 _HASH_CHUNK_SIZE = 1024 * 1024  # 1 MiB
+MAX_NOTE_LENGTH = 60
 
 
 @dataclass
@@ -61,6 +62,31 @@ def discover_videos(inbox_dir: Path) -> list[Path]:
 
     found.sort(key=lambda p: p.relative_to(inbox_dir).as_posix())
     return found
+
+
+def _read_sidecar_caption(video_path: Path) -> str | None:
+    """Read and normalize optional sibling `<video_stem>.txt` caption (<= 60 chars)."""
+    sidecar_path = video_path.with_suffix(".txt")
+    if not sidecar_path.is_file():
+        return None
+    try:
+        raw = sidecar_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Ignoring unreadable sidecar caption %s: %s", sidecar_path, exc)
+        return None
+    cleaned = " ".join(raw.strip().split())
+    if not cleaned:
+        return None
+    return cleaned[:MAX_NOTE_LENGTH]
+
+
+def _maybe_apply_sidecar_caption(day_entry: DayEntry, video_path: Path) -> None:
+    """Populate `day_entry.note` from `<stem>.txt` only if unlocked and currently empty."""
+    if day_entry.locked or (day_entry.note and day_entry.note.strip()):
+        return
+    caption = _read_sidecar_caption(video_path)
+    if caption is not None:
+        day_entry.note = caption
 
 
 def _inspect_video(
@@ -156,6 +182,12 @@ def scan_inbox(
                     detail = day_date if status == "ok" else status
                     on_progress(f"  [scan {completed}/{total}] {rel_path} ({detail})")
 
+    # Build rel_path -> DayEntry lookup so delayed sidecars on existing clips are also picked up.
+    path_to_day: dict[str, DayEntry] = {}
+    for existing_day in manifest.days.values():
+        for existing_cand in existing_day.candidates:
+            path_to_day[existing_cand.path] = existing_day
+
     # Merge in deterministic sorted order and deduplicate within this scan batch.
     for idx in range(total):
         rel_path, status, candidate, day_date, err = inspected[idx]
@@ -165,6 +197,9 @@ def scan_inbox(
             result.errors.append((rel_path, err or "Unknown error"))
             continue
         if status == "duplicate" or candidate is None or day_date is None:
+            existing_day = path_to_day.get(rel_path)
+            if existing_day is not None:
+                _maybe_apply_sidecar_caption(existing_day, videos[idx])
             result.skipped_duplicates += 1
             continue
         if candidate.sha256 in known_hashes:
@@ -177,6 +212,8 @@ def scan_inbox(
             manifest.days[day_date] = day_entry
 
         day_entry.candidates.append(candidate)
+        _maybe_apply_sidecar_caption(day_entry, videos[idx])
+        path_to_day[rel_path] = day_entry
         known_hashes.add(candidate.sha256)
         result.added += 1
 

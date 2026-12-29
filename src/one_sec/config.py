@@ -25,6 +25,12 @@ DEFAULT_MAX_DURATION_SEC = 3.0
 MIN_ALLOWED_DURATION_SEC = 0.5
 MAX_ALLOWED_DURATION_SEC = 5.0
 DEFAULT_WORKERS = 4
+DEFAULT_SYNC_SOURCE = "icloud-drive"
+VALID_SYNC_SOURCES: tuple[str, ...] = ("icloud-drive", "folder")
+DEFAULT_ICLOUD_SYNC_DIR = Path(
+    "~/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
+)
+DEFAULT_INBOX_DIR = Path("media/inbox")
 
 # Ordered font fallback chain favoring CJK + Latin coverage on macOS,
 # with cross-platform fallbacks for Linux and Windows.
@@ -210,6 +216,41 @@ def resolve_short_threshold(override: float | None = None) -> float | None:
             )
 
     return None
+
+
+def resolve_sync_source(override: str | None = None) -> str:
+    """Resolve and validate the ingestion source adapter name."""
+    raw = override if override is not None else os.environ.get("ONE_SEC_SYNC_SOURCE")
+    source = raw.strip() if raw and raw.strip() else DEFAULT_SYNC_SOURCE
+    if source not in VALID_SYNC_SOURCES:
+        raise ValueError(
+            f"Invalid sync source {source!r}; expected one of {VALID_SYNC_SOURCES}."
+        )
+    return source
+
+
+def resolve_sync_dir(source: str, override: Path | str | None = None) -> Path:
+    """Resolve the upstream sync directory, expanding `~` cleanly."""
+    if override is not None:
+        return Path(override).expanduser()
+    raw_env = os.environ.get("ONE_SEC_SYNC_DIR")
+    if raw_env and raw_env.strip():
+        return Path(raw_env.strip()).expanduser()
+    if source == "icloud-drive":
+        return DEFAULT_ICLOUD_SYNC_DIR.expanduser()
+    raise ValueError(
+        f"Sync source {source!r} requires --from-dir or ONE_SEC_SYNC_DIR to be set."
+    )
+
+
+def resolve_inbox_dir(override: Path | str | None = None) -> Path:
+    """Resolve the local staging inbox directory, expanding `~` cleanly."""
+    if override is not None:
+        return Path(override).expanduser()
+    raw_env = os.environ.get("ONE_SEC_INBOX_DIR")
+    if raw_env and raw_env.strip():
+        return Path(raw_env.strip()).expanduser()
+    return DEFAULT_INBOX_DIR.expanduser()
 
 
 def load_config(
