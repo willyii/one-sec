@@ -147,3 +147,7 @@ uv run pytest -v
 ```
 
 本项目采用 RFC 驱动开发，所有设计文档见 [`rfcs/README.md`](./rfcs/README.md)，协作规范见 [`AGENTS.md`](./AGENTS.md)。
+
+## 开源协议
+
+本项目采用 [MIT + No Capture License (MITNC-1.1)](./LICENSE)（`LicenseRef-MITNC-1.1`）。

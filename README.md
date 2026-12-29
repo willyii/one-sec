@@ -147,3 +147,7 @@ uv run pytest -v
 ```
 
 This repository uses an RFC-first workflow — see [`rfcs/README.md`](./rfcs/README.md) for all design docs and [`AGENTS.md`](./AGENTS.md) for contribution rules.
+
+## License
+
+Licensed under the [MIT + No Capture License (MITNC-1.1)](./LICENSE) (`LicenseRef-MITNC-1.1`).
