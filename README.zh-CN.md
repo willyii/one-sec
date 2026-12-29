@@ -2,16 +2,11 @@
 
 [English](./README.md) | **简体中文**
 
-> 属于你自己的、无订阅费的「每日一秒」视频日记——数据 100% 归你所有，AI 自动挑高光片段，一键生成月度与年度合集直达手机。
+`one-sec` 是一个本地优先、无订阅费的「每日一秒」视频日记工具。你的原始素材与成片 100% 留在自己的 Mac 和 iCloud Drive 里，由 Gemini 自动挑出每天的高光片段（结合短片快速通道与缩略图拼图，节省 >90% Token），并自动渲染 16:9 的月度与年度合集直达手机观看。
 
-## 为什么做 `one-sec`？
+## 如何上手
 
-- **本地优先，无订阅锁定**：所有原始素材和成片都留在你的 Mac 和 iCloud Drive 里；每一天的剪辑决策都记录在可读可改的 `manifest.json` 中，随时微调或锁定。
-- **极省 Token 的 AI 选片**：短单视频日期自动走零 Token 快速通道；较长或多段素材采用带时间戳的缩略图拼图（节省 >90% Gemini Token），自动选出最佳片段、时长和避开人脸的日期角标位置。
-- **电影感 16:9 渲染**：自动将竖屏和横屏手机视频统一成 `1920x1080` 30fps MP4，竖屏带模糊背景填充，叠加日期/备注文字，并对环境音做响度均衡与平滑淡入淡出。
-- **自动生成月度 + 年度（YTD）合集**：平时随手把视频丢进文件夹，想起来的时候在 Mac 上跑一下 `./run.sh`，自动更新有变化的月度视频（`YYYY-MM.mp4`）和年度视频（`YYYY.mp4`）到 iCloud Drive，打开手机就能看。
-
-## 工作流一览
+### 工作流
 
 ```text
 iPhone（平时随手丢视频） ──▶ iCloud Drive/one-sec/inbox/
@@ -23,15 +18,13 @@ iPhone「文件」App（随时看） ◀── iCloud Drive/one-sec/reels/
                                 └── 2026-12.mp4   （月度合集）
 ```
 
-## 快速开始
-
-### 1. 环境准备
+### 快速开始（环境准备）
 
 - [uv](https://docs.astral.sh/uv/)（自动管理 Python 3.11+ 环境）
 - `ffmpeg` 与 `ffprobe`（macOS 可运行 `brew install ffmpeg`）
 - 一个 Google [Gemini API Key](https://aistudio.google.com/apikey)
 
-### 2. 安装与配置
+### 安装与配置
 
 ```bash
 git clone https://github.com/willyii/one-sec.git
@@ -48,7 +41,7 @@ cp .env.example .env
 mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 ```
 
-### 3. 日常一键运行
+### 一键运行
 
 平时在 iPhone 上把视频存到 **文件 → iCloud 云盘 → `one-sec` → `inbox`**，想生成合集时在 Mac 上直接跑：
 
@@ -56,7 +49,7 @@ mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 ./run.sh
 ```
 
-`./run.sh` 会自动执行 `uv run one-sec build --sync --deliver`：同步新视频、为新日期选出高光片段、并只重建有变化的 `YYYY-MM.mp4` 和 `YYYY.mp4` 输出到 **iCloud 云盘 → `one-sec` → `reels`**。
+`./run.sh` 会自动执行 `uv run one-sec build --sync --deliver`：同步新视频、为新日期选出高光片段、并只重建有变化的 `YYYY-MM.mp4` 和 `YYYY.mp4` 输出到 **iCloud 云盘 → `one-sec` → `reels`**。没有变化的旧月份会自动跳过。
 
 > 如果不用 iCloud，只想直接处理本地文件夹，也可以直接跑：`uv run one-sec build ./你的视频目录 --out output/reel.mp4`。
 
@@ -73,6 +66,16 @@ mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 | **手动微调某一天并防覆盖** | 直接编辑 `manifest.json` 并将该天的 `"locked"` 设为 `true` |
 
 ## 进阶参考
+
+<details>
+<summary><strong>为什么做 <code>one-sec</code>？（设计亮点）</strong></summary>
+
+- **本地优先，无订阅锁定**：所有原始素材和成片都留在你的 Mac 和 iCloud Drive 里；每一天的剪辑决策都记录在可读可改的 `manifest.json` 中，随时微调或锁定。
+- **极省 Token 的 AI 选片**：短单视频日期自动走零 Token 快速通道；较长或多段素材采用带时间戳的缩略图拼图（节省 >90% Gemini Token），自动选出最佳片段、时长和避开人脸的日期角标位置。
+- **电影感 16:9 渲染**：自动将竖屏和横屏手机视频统一成 `1920x1080` 30fps MP4，竖屏带模糊背景填充，叠加日期/备注文字，并对环境音做响度均衡与平滑淡入淡出。
+- **增量月度 + 年度交付**：月度（`YYYY-MM.mp4`）与年度（`YYYY.mp4`）合集共享按天片段缓存，未变化的周期自动跳过，不重复转码也不重复上传。
+
+</details>
 
 <details>
 <summary><strong>1-Tap iOS 快捷指令配置（可选）</strong></summary>

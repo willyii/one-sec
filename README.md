@@ -2,16 +2,11 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-> A personal, subscription-free "1 second everyday" video journal — own every clip, let AI pick the highlights, and watch your monthly & yearly reels right on your phone.
+`one-sec` is a local-first, subscription-free "1 second everyday" video journal. You keep 100% ownership of your clips on your Mac and iCloud Drive, let Gemini pick the best daily highlights (with >90% token savings via contact sheets and a zero-token short-clip fast path), and automatically render cinematic 16:9 monthly and yearly reels ready to watch on your phone.
 
-## Why `one-sec`?
+## Getting Started
 
-- **Zero lock-in, 100% local**: Your videos stay on your Mac and iCloud Drive. Every cut lives in a plain `manifest.json` you can edit or lock anytime.
-- **Token-efficient AI curation**: Short single-clip days use a zero-token fast path; longer or multi-clip days use compact contact sheets (>90% fewer Gemini tokens) to pick the best clip, window, and non-occluding date corner.
-- **Cinematic 16:9 output**: Mix portrait and landscape phone clips into `1920x1080` 30fps MP4s with blurred background fill, date/note overlays, and smooth loudness-normalized audio.
-- **Automatic monthly & YTD reels**: Run one command whenever you feel like it — `one-sec` updates only the changed monthly (`YYYY-MM.mp4`) and yearly (`YYYY.mp4`) reels directly in your iCloud Drive.
-
-## How It Works
+### How It Works
 
 ```text
 iPhone (drop clips anytime) ──▶ iCloud Drive/one-sec/inbox/
@@ -23,15 +18,13 @@ iPhone Files App (watch)    ◀── iCloud Drive/one-sec/reels/
                                   └── 2026-12.mp4   (Monthly)
 ```
 
-## Quick Start
-
-### 1. Prerequisites
+### Quick Start (Prerequisites)
 
 - [uv](https://docs.astral.sh/uv/) (manages Python 3.11+ automatically)
 - `ffmpeg` and `ffprobe` (`brew install ffmpeg`)
 - A Google [Gemini API key](https://aistudio.google.com/apikey)
 
-### 2. Install & Configure
+### Install & Configure
 
 ```bash
 git clone https://github.com/willyii/one-sec.git
@@ -48,7 +41,7 @@ Create your iCloud Drive drop folder (once):
 mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 ```
 
-### 3. Run Anytime
+### One-Command Run
 
 Drop videos from your iPhone into **Files → iCloud Drive → `one-sec` → `inbox`**, then run:
 
@@ -56,9 +49,9 @@ Drop videos from your iPhone into **Files → iCloud Drive → `one-sec` → `in
 ./run.sh
 ```
 
-That's it. `./run.sh` runs `uv run one-sec build --sync --deliver` — syncing new clips, selecting highlights for new days, and writing updated `YYYY-MM.mp4` and `YYYY.mp4` reels into **iCloud Drive → `one-sec` → `reels`**.
+That's it. `./run.sh` runs `uv run one-sec build --sync --deliver` — syncing new clips, selecting highlights for new days, and writing updated `YYYY-MM.mp4` and `YYYY.mp4` reels into **iCloud Drive → `one-sec` → `reels`**. Unchanged past months are skipped automatically.
 
-> Prefer to use a local folder without iCloud? Just run `uv run one-sec build ./path/to/videos --out output/reel.mp4`.
+> Prefer a local folder without iCloud? Run `uv run one-sec build ./path/to/videos --out output/reel.mp4`.
 
 ## Common Customizations
 
@@ -73,6 +66,16 @@ Pass any flag directly to `./run.sh` (or set the matching variable in `.env`):
 | **Hand-edit a day's clip or note** | Edit `manifest.json` and set `"locked": true` so future runs never overwrite it |
 
 ## Advanced Reference
+
+<details>
+<summary><strong>Why <code>one-sec</code>? (Design Highlights)</strong></summary>
+
+- **Zero lock-in, 100% local**: Your raw clips and reels stay on your Mac and iCloud Drive. Every cut lives in a plain `manifest.json` you can edit or lock anytime.
+- **Token-efficient AI curation**: Short single-clip days use a zero-token fast path; longer or multi-clip days use compact timestamped contact sheets (>90% fewer Gemini tokens) to choose the best clip, window, and non-occluding date corner.
+- **Cinematic 16:9 rendering**: Normalizes portrait and landscape phone clips into `1920x1080` 30fps MP4s with blurred background fill, date/note overlays, and smooth loudness-normalized audio.
+- **Incremental monthly & YTD delivery**: Reuses per-day segment caches across monthly (`YYYY-MM.mp4`) and yearly (`YYYY.mp4`) reels and skips unchanged periods automatically.
+
+</details>
 
 <details>
 <summary><strong>1-Tap iOS Shortcut Setup (Optional)</strong></summary>
