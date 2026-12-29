@@ -139,8 +139,13 @@ def probe_video(path: Path) -> VideoMetadata:
     if abs(rotation) % 180 == 90:
         width, height = height, width
 
-    creation_raw = _get_tag_ci(fmt.get("tags"), "creation_time") or _get_tag_ci(
-        video_stream.get("tags"), "creation_time"
+    # Prefer Apple QuickTime's original capture timestamp when present, because
+    # Apple Photos exports overwrite generic `creation_time` with export time.
+    creation_raw = (
+        _get_tag_ci(fmt.get("tags"), "com.apple.quicktime.creationdate")
+        or _get_tag_ci(video_stream.get("tags"), "com.apple.quicktime.creationdate")
+        or _get_tag_ci(fmt.get("tags"), "creation_time")
+        or _get_tag_ci(video_stream.get("tags"), "creation_time")
     )
     creation_time = _parse_iso_datetime(creation_raw)
 

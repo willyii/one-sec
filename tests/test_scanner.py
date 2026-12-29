@@ -123,3 +123,45 @@ def test_scan_dedup_and_non_destructive_merge(tmp_path: Path) -> None:
     assert reloaded.days["2026-12-27"].selected.source == "manual"
     assert len(reloaded.days["2026-12-28"].candidates) == 2
     assert len(reloaded.days["2026-12-29"].candidates) == 1
+
+
+def test_quicktime_creationdate_wins_over_export_creation_time(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Apple Photos exports overwrite creation_time; quicktime.creationdate must win."""
+    import json
+    import subprocess
+
+    dummy = tmp_path / "IMG_1037.MOV"
+    dummy.write_bytes(b"fake")
+
+    fake_payload = {
+        "streams": [
+            {
+                "codec_type": "video",
+                "width": 1080,
+                "height": 1920,
+                "duration": "4.167",
+                "tags": {"creation_time": "2026-12-29T04:32:20.000000Z"},
+            },
+            {"codec_type": "audio"},
+        ],
+        "format": {
+            "duration": "4.167",
+            "tags": {
+                "creation_time": "2026-12-29T04:32:20.000000Z",
+                "com.apple.quicktime.creationdate": "2026-11-05T19:14:45-0800",
+            },
+        },
+    }
+
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args=args[0], returncode=0, stdout=json.dumps(fake_payload), stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    meta = probe_video(dummy)
+    assert meta.creation_time is not None
+    day, _ = extract_capture_date(dummy, meta.creation_time, root_dir=tmp_path)
+    assert day == "2026-11-05"
