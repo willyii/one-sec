@@ -30,6 +30,9 @@ VALID_SYNC_SOURCES: tuple[str, ...] = ("icloud-drive", "folder")
 DEFAULT_ICLOUD_SYNC_DIR = Path(
     "~/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 )
+DEFAULT_ICLOUD_REELS_DIR = Path(
+    "~/Library/Mobile Documents/com~apple~CloudDocs/one-sec/reels"
+)
 DEFAULT_INBOX_DIR = Path("media/inbox")
 
 # Ordered font fallback chain favoring CJK + Latin coverage on macOS,
@@ -251,6 +254,16 @@ def resolve_inbox_dir(override: Path | str | None = None) -> Path:
     if raw_env and raw_env.strip():
         return Path(raw_env.strip()).expanduser()
     return DEFAULT_INBOX_DIR.expanduser()
+
+
+def resolve_reels_dir(override: Path | str | None = None) -> Path:
+    """Resolve the mobile reel delivery directory, expanding `~` cleanly."""
+    if override is not None:
+        return Path(override).expanduser()
+    raw_env = os.environ.get("ONE_SEC_REELS_DIR")
+    if raw_env and raw_env.strip():
+        return Path(raw_env.strip()).expanduser()
+    return DEFAULT_ICLOUD_REELS_DIR.expanduser()
 
 
 def load_config(

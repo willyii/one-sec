@@ -271,3 +271,147 @@ def test_cli_build_sync_end_to_end(
     assert (inbox / "2026-12-28_120000_clip.mp4").is_file()
     assert out_mp4.is_file()
     assert "2026-12-28" in load_manifest(manifest_path).days
+
+
+def test_cli_deliver_and_error_handling(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    reels_dir = tmp_path / "reels"
+    cache_dir = tmp_path / "cache"
+
+    make_synthetic_clip(inbox / "2026-12-28" / "clip.mp4", duration=1.5, color="navy")
+    scan_inbox(inbox, manifest_path)
+
+    # No selected days -> exits 1 with clear DeliverError
+    rc_empty = cli_main(
+        [
+            "deliver",
+            "--manifest",
+            str(manifest_path),
+            "--reels-dir",
+            str(reels_dir),
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc_empty == 1
+    assert "No selected days" in capsys.readouterr().err
+
+    # Select the day and test --dry-run, deliver, repeat skip, and --force
+    from one_sec.manifest import Selection, save_manifest
+
+    manifest = load_manifest(manifest_path)
+    manifest.days["2026-12-28"].selected = Selection(
+        path="2026-12-28/clip.mp4", start_sec=0.0, duration_sec=1.0, source="manual"
+    )
+    save_manifest(manifest, manifest_path)
+
+    rc_dry = cli_main(
+        [
+            "deliver",
+            "--manifest",
+            str(manifest_path),
+            "--reels-dir",
+            str(reels_dir),
+            "--cache-dir",
+            str(cache_dir),
+            "--dry-run",
+        ]
+    )
+    assert rc_dry == 0
+    assert "[dry-run] Delivery complete: 2 delivered" in capsys.readouterr().out
+    assert not reels_dir.exists()
+
+    rc_real = cli_main(
+        [
+            "deliver",
+            "--manifest",
+            str(manifest_path),
+            "--reels-dir",
+            str(reels_dir),
+            "--cache-dir",
+            str(cache_dir),
+            "--workers",
+            "1",
+        ]
+    )
+    assert rc_real == 0
+    assert "Delivery complete: 2 delivered (1 month(s), 1 year(s)), 0 skipped" in capsys.readouterr().out
+    assert (reels_dir / "2026-12.mp4").is_file()
+    assert (reels_dir / "2026.mp4").is_file()
+
+    rc_skip = cli_main(
+        [
+            "deliver",
+            "--manifest",
+            str(manifest_path),
+            "--reels-dir",
+            str(reels_dir),
+            "--cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert rc_skip == 0
+    assert "0 delivered (0 month(s), 0 year(s)), 2 skipped" in capsys.readouterr().out
+
+    rc_force = cli_main(
+        [
+            "deliver",
+            "--manifest",
+            str(manifest_path),
+            "--reels-dir",
+            str(reels_dir),
+            "--cache-dir",
+            str(cache_dir),
+            "--force",
+            "--workers",
+            "1",
+        ]
+    )
+    assert rc_force == 0
+    assert "2 delivered (1 month(s), 1 year(s)), 0 skipped" in capsys.readouterr().out
+
+
+def test_cli_build_sync_deliver_without_positional_inbox_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "icloud_drop"
+    inbox = tmp_path / "inbox"
+    reels_dir = tmp_path / "reels"
+    manifest_path = tmp_path / "manifest.json"
+    cache_dir = tmp_path / "cache"
+
+    make_synthetic_clip(src / "2026-12-28_120000_clip.mp4", duration=1.5, color="teal")
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ONE_SEC_SHORT_THRESHOLD_SEC", raising=False)
+    monkeypatch.setenv("ONE_SEC_INBOX_DIR", str(inbox))
+    monkeypatch.setenv("ONE_SEC_REELS_DIR", str(reels_dir))
+
+    # No positional inbox_dir and no --reels-dir: both resolved from env, no lock deadlock.
+    rc = cli_main(
+        [
+            "build",
+            "--sync",
+            "--deliver",
+            "--source",
+            "folder",
+            "--from-dir",
+            str(src),
+            "--manifest",
+            str(manifest_path),
+            "--cache-dir",
+            str(cache_dir),
+            "--workers",
+            "1",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[sync] (folder) 1 fetched, 0 skipped" in out
+    assert "[deliver] 2 delivered (1 month(s), 1 year(s)), 0 skipped" in out
+    assert (reels_dir / "2026-12.mp4").is_file()
+    assert (reels_dir / "2026.mp4").is_file()
+    assert not (tmp_path / "output" / "reel.mp4").exists()

@@ -84,6 +84,9 @@ uv run one-sec sync --source folder --from-dir ~/Desktop/clips --inbox ./media/i
 
 # Full end-to-end pipeline: sync -> scan -> select -> render
 uv run one-sec build ./media/inbox --sync --out output/reel.mp4
+
+# One-command monthly/YTD routine: sync -> scan -> select -> deliver to iCloud Drive
+uv run one-sec build --sync --deliver
 ```
 
 | CLI Flag | Environment Variable | Default | Description |
@@ -152,6 +155,36 @@ Create a Shortcut in the Apple **Shortcuts** app (enable **Show in Share Sheet**
 ```
 
 2. Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.one-sec.sync.plist`. Overlapping runs are automatically prevented by `.one-sec.lock`.
+
+### 5. Monthly & Yearly (YTD) Mobile Reel Delivery (`one-sec deliver`)
+
+Publish monthly (`YYYY-MM.mp4`) and yearly/YTD (`YYYY.mp4`) reels directly to `iCloud Drive/one-sec/reels/` so you can watch them anytime on your iPhone with zero manual date flags or file copying:
+
+```bash
+# One-command routine (sync -> scan -> select -> deliver monthly & YTD reels)
+uv run one-sec build --sync --deliver
+
+# Deliver directly from an existing manifest.json
+uv run one-sec deliver
+
+# Preview which monthly/yearly reels would be rebuilt or skipped
+uv run one-sec deliver --dry-run
+
+# Force rebuild all monthly and yearly reels
+uv run one-sec deliver --force
+
+# Deliver to a custom folder
+uv run one-sec deliver --reels-dir ~/Desktop/reels
+```
+
+| CLI Flag | Environment Variable | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--reels-dir <path>` | `ONE_SEC_REELS_DIR` | `~/Library/Mobile Documents/com~apple~CloudDocs/one-sec/reels` | Destination folder for `YYYY-MM.mp4` and `YYYY.mp4` reels. |
+| `--dry-run` | *(CLI flag only)* | `False` | Preview planned deliveries without writing files or mutating `.one-sec-deliver.json`. |
+| `--force` | *(CLI flag only)* | `False` | Rebuild and re-deliver all periods even if fingerprints match. |
+
+- **Incremental & cache-friendly**: Monthly reels are rendered first and yearly/YTD reels reuse 100% of `.one-sec-cache/` segments. Period fingerprints are tracked in `.one-sec-deliver.json` so unchanged past months/years are skipped automatically; if a `.mp4` is deleted from `reels/`, the next run restores it.
+- **Watching on iPhone**: Open the **Files** app → **iCloud Drive** → **one-sec** → **reels** and tap any `YYYY-MM.mp4` or `YYYY.mp4` to play (or add `reels/` to Favorites / a 1-tap Home Screen Shortcut).
 
 ## Test
 

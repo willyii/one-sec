@@ -17,6 +17,7 @@ Thumbs.db
 # Personal Media, Manifest & Outputs
 manifest.json
 .one-sec-ingest.json
+.one-sec-deliver.json
 .one-sec.lock
 media/
 clips/

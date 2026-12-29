@@ -1,4 +1,4 @@
-"""Command-line interface for one-sec (`sync`, `scan`, `select`, `render`, `build`)."""
+"""Command-line interface for one-sec (`sync`, `scan`, `select`, `render`, `deliver`, `build`)."""
 
 from __future__ import annotations
 
@@ -20,9 +20,11 @@ from one_sec.config import (
     VALID_SYNC_SOURCES,
     load_config,
     resolve_inbox_dir,
+    resolve_reels_dir,
     resolve_sync_dir,
     resolve_sync_source,
 )
+from one_sec.deliver import DeliverError, deliver_reels
 from one_sec.ingest import (
     FolderIngestAdapter,
     IngestError,
@@ -249,16 +251,84 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"Max parallel FFmpeg workers across days (default: {DEFAULT_WORKERS}).",
     )
 
+    # one-sec deliver
+    p_deliver = subparsers.add_parser(
+        "deliver",
+        help="Render and atomically deliver monthly (YYYY-MM.mp4) and yearly (YYYY.mp4) reels.",
+    )
+    p_deliver.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST_PATH,
+        help=f"Path to manifest.json (default: {DEFAULT_MANIFEST_PATH}).",
+    )
+    p_deliver.add_argument(
+        "--reels-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Destination directory for delivered reels "
+            "(default: ONE_SEC_REELS_DIR or ~/Library/Mobile Documents/com~apple~CloudDocs/one-sec/reels)."
+        ),
+    )
+    p_deliver.add_argument(
+        "--font",
+        default=None,
+        help="Path to font file for date/note overlays (overrides ONE_SEC_FONT).",
+    )
+    p_deliver.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Directory for cached normalized per-day segments (default: .one-sec-cache).",
+    )
+    p_deliver.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"Max parallel FFmpeg workers across days (default: {DEFAULT_WORKERS}).",
+    )
+    p_deliver.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview which monthly and yearly reels would be built or skipped without writing files.",
+    )
+    p_deliver.add_argument(
+        "--force",
+        action="store_true",
+        help="Rebuild and re-deliver all periods even if fingerprints match.",
+    )
+
     # one-sec build
     p_build = subparsers.add_parser(
         "build",
-        help="Run [sync ->] scan -> select -> render in sequence.",
+        help="Run [sync ->] scan -> select -> render (or --deliver) in sequence.",
     )
-    p_build.add_argument("inbox_dir", type=Path, help="Directory containing raw video clips.")
+    p_build.add_argument(
+        "inbox_dir",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Directory containing raw video clips (default: ONE_SEC_INBOX_DIR or media/inbox).",
+    )
     p_build.add_argument(
         "--sync",
         action="store_true",
         help="Sync upstream clips into inbox_dir before scanning.",
+    )
+    p_build.add_argument(
+        "--deliver",
+        action="store_true",
+        help="Deliver monthly (YYYY-MM.mp4) and yearly/YTD (YYYY.mp4) reels to reels_dir instead of --out.",
+    )
+    p_build.add_argument(
+        "--reels-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Destination directory when --deliver is enabled "
+            "(default: ONE_SEC_REELS_DIR or ~/Library/Mobile Documents/com~apple~CloudDocs/one-sec/reels)."
+        ),
     )
     p_build.add_argument(
         "--source",
@@ -514,6 +584,32 @@ def _cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_deliver(args: argparse.Namespace) -> int:
+    cfg = load_config(
+        font_override=args.font,
+        cache_dir_override=args.cache_dir,
+    )
+    reels_dir = resolve_reels_dir(args.reels_dir)
+    result = deliver_reels(
+        args.manifest,
+        reels_dir,
+        font_override=cfg.font_path,
+        cache_dir=cfg.cache_dir,
+        workers=args.workers,
+        dry_run=args.dry_run,
+        force=args.force,
+        hold_lock=True,
+        on_progress=_print_progress,
+    )
+    prefix = "[dry-run] " if args.dry_run else ""
+    print(
+        f"{prefix}Delivery complete: {len(result.delivered)} delivered "
+        f"({result.months_delivered} month(s), {result.years_delivered} year(s)), "
+        f"{len(result.skipped)} skipped -> {result.reels_dir}."
+    )
+    return 0
+
+
 def _cmd_build(args: argparse.Namespace) -> int:
     cfg = load_config(
         model_override=args.model,
@@ -525,13 +621,14 @@ def _cmd_build(args: argparse.Namespace) -> int:
         min_duration_override=args.min_duration,
         max_duration_override=args.max_duration,
     )
+    inbox_dir = resolve_inbox_dir(args.inbox_dir)
     with workspace_lock(lock_path_for(args.manifest)):
         sync_errors: list[tuple[str, str]] = []
         if args.sync:
             source = resolve_sync_source(args.source)
             from_dir = resolve_sync_dir(source, args.from_dir)
             sync_res = sync_inbox(
-                args.inbox_dir,
+                inbox_dir,
                 args.manifest,
                 source=source,
                 from_dir=from_dir,
@@ -548,7 +645,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
             sync_errors = sync_res.errors
 
         scan_res = scan_inbox(
-            args.inbox_dir,
+            inbox_dir,
             args.manifest,
             workers=args.workers,
             on_progress=_print_progress,
@@ -581,20 +678,37 @@ def _cmd_build(args: argparse.Namespace) -> int:
         for date_key, err in sel_res.errors:
             print(f"  [select error] {date_key}: {err}", file=sys.stderr)
 
-        render_res = render_reel(
-            args.manifest,
-            args.out,
-            date_from=args.date_from,
-            date_to=args.date_to,
-            font_override=cfg.font_path,
-            cache_dir=cfg.cache_dir,
-            workers=args.workers,
-            on_progress=_print_progress,
-        )
-        print(
-            f"[render] {render_res.days_rendered} day(s) -> {render_res.output_path} "
-            f"(cache: {render_res.cache_hits} hit(s), {render_res.cache_misses} rendered)."
-        )
+        if args.deliver:
+            reels_dir = resolve_reels_dir(args.reels_dir)
+            deliver_res = deliver_reels(
+                args.manifest,
+                reels_dir,
+                font_override=cfg.font_path,
+                cache_dir=cfg.cache_dir,
+                workers=args.workers,
+                hold_lock=False,
+                on_progress=_print_progress,
+            )
+            print(
+                f"[deliver] {len(deliver_res.delivered)} delivered "
+                f"({deliver_res.months_delivered} month(s), {deliver_res.years_delivered} year(s)), "
+                f"{len(deliver_res.skipped)} skipped -> {deliver_res.reels_dir}."
+            )
+        else:
+            render_res = render_reel(
+                args.manifest,
+                args.out,
+                date_from=args.date_from,
+                date_to=args.date_to,
+                font_override=cfg.font_path,
+                cache_dir=cfg.cache_dir,
+                workers=args.workers,
+                on_progress=_print_progress,
+            )
+            print(
+                f"[render] {render_res.days_rendered} day(s) -> {render_res.output_path} "
+                f"(cache: {render_res.cache_hits} hit(s), {render_res.cache_misses} rendered)."
+            )
         return 1 if (sel_res.errors or sync_errors) else 0
 
 
@@ -616,6 +730,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_select(args)
         if args.command == "render":
             return _cmd_render(args)
+        if args.command == "deliver":
+            return _cmd_deliver(args)
         if args.command == "build":
             return _cmd_build(args)
         parser.error(f"Unknown command: {args.command}")
@@ -626,6 +742,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ManifestError,
         SelectorError,
         RenderError,
+        DeliverError,
     ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

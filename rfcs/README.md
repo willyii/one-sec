@@ -44,4 +44,4 @@ Design documents for `one-sec`. Every significant architectural decision, new co
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [0003](./0003-flexible-clip-duration.md) | Flexible Per-Clip Duration (Hybrid Fixed & Adaptive 1s–3s) | Implemented | 0001, 0002 | 2026-12-28 | 2026-12-28 |
 | [0004](./0004-frictionless-mobile-ingestion.md) | Frictionless Mobile Video Ingestion (iCloud Drive Backbone & Pluggable Adapters) | Implemented | 0001 | 2026-12-28 | 2026-12-28 |
-| [0005](./0005-mobile-reel-access-and-delivery.md) | Mobile-First Reel Access & Delivery | Draft (TODO) | 0001, 0004 | 2026-12-28 | 2026-12-28 |
+| [0005](./0005-mobile-reel-access-and-delivery.md) | Monthly & Yearly (YTD) Mobile Reel Delivery (iCloud Drive) | Implemented | 0001, 0004 | 2026-12-28 | 2026-12-28 |
