@@ -64,6 +64,7 @@ mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 | **让 AI 自动写一句日记备注** | `./run.sh --ai-note` |
 | **自己从手机写备注** | 在视频旁边放同名 `<视频名>.txt` *（优先级永远高于 `--ai-note`）* |
 | **手动微调某一天并防覆盖** | 直接编辑 `manifest.json` 并将该天的 `"locked"` 设为 `true` |
+| **清空本地状态从头重跑** | `./reset.sh` *（加 `--all` 可一并清空已交付成片；绝不碰 `.env` 和 iCloud `inbox/` 原视频）* |
 
 ## 进阶参考
 

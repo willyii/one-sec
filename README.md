@@ -64,6 +64,7 @@ Pass any flag directly to `./run.sh` (or set the matching variable in `.env`):
 | **Add short AI captions per day** | `./run.sh --ai-note` |
 | **Add your own caption from mobile** | Save a matching `<video_stem>.txt` next to the video *(always takes priority over `--ai-note`)* |
 | **Hand-edit a day's clip or note** | Edit `manifest.json` and set `"locked": true` so future runs never overwrite it |
+| **Reset local state & rebuild from scratch** | `./reset.sh` *(add `--all` to also clear delivered reels; never touches `.env` or iCloud `inbox/`)* |
 
 ## Advanced Reference
 
