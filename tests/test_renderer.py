@@ -10,7 +10,8 @@ import pytest
 
 from one_sec.cli import main as cli_main
 from one_sec.manifest import Selection, load_manifest, save_manifest
-from one_sec.renderer import RenderError, render_reel
+from one_sec.media import probe_video
+from one_sec.renderer import RenderError, _build_audio_filter, render_reel
 from one_sec.scanner import scan_inbox
 from tests.conftest import make_synthetic_clip
 
@@ -306,3 +307,124 @@ def test_cli_build_end_to_end_with_mocked_gemini(
     assert manifest.days["2026-12-27"].selected is not None
     assert manifest.days["2026-12-27"].selected.path == "2026-12-27/d2_b.mov"
     assert manifest.days["2026-12-27"].note == "Second day portrait"
+
+
+@pytest.mark.parametrize(
+    ("duration_sec", "expected_fade", "expected_fade_out_st"),
+    [
+        (0.08, 0.02, 0.06),
+        (1.0, 0.03, 0.97),
+        (1.4, 0.03, 1.37),
+        (1.5, 0.045, 1.455),
+        (2.0, 0.06, 1.94),
+        (2.5, 0.06, 2.44),
+        (3.0, 0.06, 2.94),
+    ],
+)
+def test_build_audio_filter_fade_formula(
+    duration_sec: float,
+    expected_fade: float,
+    expected_fade_out_st: float,
+) -> None:
+    audio_filter = _build_audio_filter(duration_sec=duration_sec, has_audio=True)
+    assert f"afade=t=in:st=0:d={expected_fade:.4f}" in audio_filter
+    assert f"afade=t=out:st={expected_fade_out_st:.4f}:d={expected_fade:.4f}" in audio_filter
+
+
+def test_build_audio_filter_silent_clip() -> None:
+    audio_filter = _build_audio_filter(duration_sec=2.0, has_audio=False)
+    assert audio_filter.startswith("[1:a]atrim=0:2.000,")
+    assert "afade=" not in audio_filter
+
+
+def test_render_mixed_durations_and_duration_cache_invalidation(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    cache_dir = tmp_path / "cache"
+    out_path = tmp_path / "output" / "mixed_durations.mp4"
+
+    make_synthetic_clip(
+        inbox / "2026-12-26" / "d1.mp4",
+        width=640,
+        height=360,
+        duration=3.5,
+        color="navy",
+        with_audio=True,
+    )
+    make_synthetic_clip(
+        inbox / "2026-12-27" / "d2.mp4",
+        width=360,
+        height=640,
+        duration=3.5,
+        color="darkgreen",
+        with_audio=True,
+    )
+    make_synthetic_clip(
+        inbox / "2026-12-28" / "d3.mp4",
+        width=640,
+        height=360,
+        duration=3.5,
+        color="maroon",
+        with_audio=False,
+    )
+
+    scan_inbox(inbox, manifest_path)
+    manifest = load_manifest(manifest_path)
+
+    manifest.days["2026-12-26"].selected = Selection(
+        path="2026-12-26/d1.mp4",
+        start_sec=0.5,
+        duration_sec=1.0,
+        overlay_position="bottom_left",
+        source="manual",
+    )
+    manifest.days["2026-12-27"].selected = Selection(
+        path="2026-12-27/d2.mp4",
+        start_sec=0.5,
+        duration_sec=2.0,
+        overlay_position="bottom_right",
+        source="manual",
+    )
+    manifest.days["2026-12-28"].selected = Selection(
+        path="2026-12-28/d3.mp4",
+        start_sec=0.5,
+        duration_sec=2.5,
+        overlay_position="top_left",
+        source="manual",
+    )
+    save_manifest(manifest, manifest_path)
+
+    res1 = render_reel(manifest_path, out_path, cache_dir=cache_dir, workers=1)
+    assert res1.days_rendered == 3
+    assert res1.cache_hits == 0
+    assert res1.cache_misses == 3
+    assert out_path.is_file()
+
+    meta = probe_video(out_path)
+    assert meta.width == 1920
+    assert meta.height == 1080
+    assert meta.has_audio is True
+    assert 5.2 <= meta.duration_sec <= 5.8  # 1.0 + 2.0 + 2.5 = 5.5s
+
+    info = _ffprobe_json(out_path)
+    v_stream = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert v_stream["r_frame_rate"] == "30/1"
+
+    # Re-rendering unchanged manifest hits all 3 cached segments
+    res2 = render_reel(manifest_path, out_path, cache_dir=cache_dir, workers=1)
+    assert res2.cache_hits == 3
+    assert res2.cache_misses == 0
+
+    # Editing one day's duration_sec invalidates only that day's cache entry
+    manifest = load_manifest(manifest_path)
+    assert manifest.days["2026-12-27"].selected is not None
+    manifest.days["2026-12-27"].selected.duration_sec = 1.5
+    save_manifest(manifest, manifest_path)
+
+    res3 = render_reel(manifest_path, out_path, cache_dir=cache_dir, workers=1)
+    assert res3.days_rendered == 3
+    assert res3.cache_hits == 2
+    assert res3.cache_misses == 1
+
+    meta_updated = probe_video(out_path)
+    assert 4.7 <= meta_updated.duration_sec <= 5.3  # 1.0 + 1.5 + 2.5 = 5.0s

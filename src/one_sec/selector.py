@@ -1,8 +1,9 @@
-"""Gemini AI-in-the-loop clip and 1-second highlight selector (RFC-0001 & RFC-0002)."""
+"""Gemini AI-in-the-loop clip and highlight selector (RFC-0001, RFC-0002 & RFC-0003)."""
 
 from __future__ import annotations
 
 import logging
+import math
 import tempfile
 import threading
 import time
@@ -15,11 +16,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from one_sec.config import (
+    DEFAULT_CLIP_DURATION_SEC,
     DEFAULT_MODEL,
     DEFAULT_SELECT_MODE,
-    DEFAULT_SHORT_THRESHOLD_SEC,
     DEFAULT_WORKERS,
     VALID_SELECT_MODES,
+    DurationPolicy,
+    effective_short_threshold,
 )
 from one_sec.manifest import (
     DEFAULT_OVERLAY_POSITION,
@@ -35,7 +38,7 @@ from one_sec.media import extract_keyframe, generate_contact_sheet
 
 logger = logging.getLogger(__name__)
 
-TARGET_CLIP_DURATION_SEC = 1.0
+TARGET_CLIP_DURATION_SEC = DEFAULT_CLIP_DURATION_SEC
 MAX_NOTE_LENGTH = 60
 _FILE_POLL_INTERVAL_SEC = 1.0
 _FILE_POLL_TIMEOUT_SEC = 120.0
@@ -52,7 +55,14 @@ class GeminiSelectionResponse(BaseModel):
         description="0-based index of the best candidate clip for the day."
     )
     start_sec: float = Field(
-        description="Start timestamp in seconds for the best 1.0-second highlight."
+        description="Start timestamp in seconds for the best highlight window."
+    )
+    duration_sec: float | None = Field(
+        default=None,
+        description=(
+            "Target clip duration in seconds (used in adaptive mode, snapped to 0.5s "
+            "increments within [min_duration, max_duration]). Set to null in fixed mode."
+        ),
     )
     overlay_position: Literal[
         "bottom_left", "bottom_right", "top_left", "top_right"
@@ -60,11 +70,11 @@ class GeminiSelectionResponse(BaseModel):
         default="bottom_left",
         description=(
             "Corner for the date/note overlay that avoids covering faces, "
-            "primary subjects, or key visual content during the 1-second window."
+            "primary subjects, or key visual content during the selected window."
         ),
     )
     reason: str = Field(
-        description="Brief explanation of why this clip and 1-second window were chosen."
+        description="Brief explanation of why this clip and highlight window were chosen."
     )
     note: str | None = Field(
         default=None,
@@ -124,10 +134,21 @@ def _wait_for_file_active(
         current = client.files.get(name=current.name)
 
 
-def _build_prompt(day: DayEntry, *, ai_note: bool) -> str:
+def _format_seconds(sec: float) -> str:
+    if abs(sec - round(sec, 1)) < 1e-9:
+        return f"{sec:.1f}s"
+    return f"{sec:g}s"
+
+
+def _build_prompt(
+    day: DayEntry,
+    *,
+    ai_note: bool,
+    duration_policy: DurationPolicy = DurationPolicy(),
+) -> str:
     """Build prompt for legacy full-video File API selection (`--mode video`)."""
     lines = [
-        f"You are curating a personal '1 second everyday' video journal for {day.date}.",
+        f"You are curating a personal everyday video journal for {day.date}.",
         f"There are {len(day.candidates)} candidate video clip(s) attached in order:",
     ]
     for idx, cand in enumerate(day.candidates):
@@ -135,17 +156,39 @@ def _build_prompt(day: DayEntry, *, ai_note: bool) -> str:
             f"  - index {idx}: {cand.path} (duration: {cand.duration_sec:.2f}s, "
             f"{cand.width}x{cand.height})"
         )
-    lines.extend(
-        [
-            "",
-            "Choose the single best candidate clip (`selected_index`) and the most",
-            "expressive, visually clear, and memorable 1.0-second window (`start_sec`).",
-            "Also choose `overlay_position` from bottom_left, bottom_right, top_left,",
-            "top_right so a small date stamp will NOT cover faces, primary subjects,",
-            "or key visual content during that 1-second window.",
-            "Provide a brief `reason` explaining your choice.",
-        ]
-    )
+    if duration_policy.mode == "adaptive":
+        min_label = _format_seconds(duration_policy.min_duration_sec)
+        max_label = _format_seconds(duration_policy.max_duration_sec)
+        lines.extend(
+            [
+                "",
+                "Choose the single best candidate clip (`selected_index`), the start",
+                "timestamp (`start_sec`), and an adaptive `duration_sec` within",
+                f"[{min_label}, {max_label}] in 0.5s increments.",
+                f"Use shorter durations (closer to {min_label}) for quieter or static scenes",
+                f"and longer durations (up to {max_label}) for lively motion, dialogue, or",
+                "action-rich moments.",
+                "Also choose `overlay_position` from bottom_left, bottom_right, top_left,",
+                "top_right so a small date stamp will NOT cover faces, primary subjects,",
+                "or key visual content during that selected window.",
+                "Provide a brief `reason` explaining your choice.",
+            ]
+        )
+    else:
+        dur_label = _format_seconds(duration_policy.clip_duration_sec)
+        lines.extend(
+            [
+                "",
+                "Choose the single best candidate clip (`selected_index`) and the most",
+                f"expressive, visually clear, and memorable {dur_label} window (`start_sec`)",
+                f"with {dur_label} of sustained good content.",
+                "Set `duration_sec` to null.",
+                "Also choose `overlay_position` from bottom_left, bottom_right, top_left,",
+                "top_right so a small date stamp will NOT cover faces, primary subjects,",
+                f"or key visual content during that {dur_label} window.",
+                "Provide a brief `reason` explaining your choice.",
+            ]
+        )
     if ai_note:
         lines.append(
             f"Also write a concise, natural one-line caption in `note` (<= {MAX_NOTE_LENGTH} characters)."
@@ -156,10 +199,15 @@ def _build_prompt(day: DayEntry, *, ai_note: bool) -> str:
     return "\n".join(lines)
 
 
-def _build_contact_sheet_prompt(day: DayEntry, *, ai_note: bool) -> str:
+def _build_contact_sheet_prompt(
+    day: DayEntry,
+    *,
+    ai_note: bool,
+    duration_policy: DurationPolicy = DurationPolicy(),
+) -> str:
     """Build prompt for inline JPEG contact-sheet selection."""
     lines = [
-        f"You are curating a personal '1 second everyday' video journal for {day.date}.",
+        f"You are curating a personal everyday video journal for {day.date}.",
         f"Attached in order are {len(day.candidates)} timestamped contact-sheet image(s), "
         "one per candidate video clip:",
     ]
@@ -168,18 +216,40 @@ def _build_contact_sheet_prompt(day: DayEntry, *, ai_note: bool) -> str:
             f"  - index {idx}: {cand.path} (duration: {cand.duration_sec:.2f}s, "
             f"{cand.width}x{cand.height})"
         )
-    lines.extend(
-        [
-            "",
-            "Each tile in a contact sheet has its timestamp in seconds printed in the top-left corner.",
-            "Choose the single best candidate clip (`selected_index`) and set `start_sec` to the",
-            "timestamp of the best 1.0-second highlight based on the printed tile timestamps.",
-            "Also choose `overlay_position` from bottom_left, bottom_right, top_left, top_right",
-            "so a small date stamp will NOT cover faces, primary subjects, or key visual content",
-            "in that chosen tile.",
-            "Provide a brief `reason` explaining your choice.",
-        ]
-    )
+    if duration_policy.mode == "adaptive":
+        min_label = _format_seconds(duration_policy.min_duration_sec)
+        max_label = _format_seconds(duration_policy.max_duration_sec)
+        lines.extend(
+            [
+                "",
+                "Each tile in a contact sheet has its timestamp in seconds printed in the top-left corner.",
+                "Choose the single best candidate clip (`selected_index`), `start_sec`, and",
+                f"`duration_sec` within [{min_label}, {max_label}] in 0.5s increments.",
+                f"Use coarse scene-tier sizing: static/scenery -> {min_label}, "
+                f"active people/motion -> {max_label}.",
+                "Inspect the chosen tile and subsequent tile(s) covering "
+                "[start_sec, start_sec + duration_sec] for visual continuity and choose",
+                "`overlay_position` from bottom_left, bottom_right, top_left, top_right so a",
+                "small date stamp will NOT cover faces, primary subjects, or key visual content.",
+                "Provide a brief `reason` explaining your choice.",
+            ]
+        )
+    else:
+        dur_label = _format_seconds(duration_policy.clip_duration_sec)
+        lines.extend(
+            [
+                "",
+                "Each tile in a contact sheet has its timestamp in seconds printed in the top-left corner.",
+                "Choose the single best candidate clip (`selected_index`) and set `start_sec` to the",
+                f"timestamp of the best {dur_label} highlight based on the printed tile timestamps.",
+                f"Inspect the chosen tile and subsequent tile(s) covering [start_sec, start_sec + {dur_label}]",
+                "for sustained visual continuity and choose `overlay_position` from bottom_left,",
+                "bottom_right, top_left, top_right so a small date stamp will NOT cover faces,",
+                f"primary subjects, or key visual content across the full {dur_label} window.",
+                "Set `duration_sec` to null.",
+                "Provide a brief `reason` explaining your choice.",
+            ]
+        )
     if ai_note:
         lines.append(
             f"Also write a concise, natural one-line caption in `note` (<= {MAX_NOTE_LENGTH} characters)."
@@ -194,15 +264,16 @@ def _build_single_frame_note_prompt(
     day: DayEntry,
     candidate: Candidate,
     start_sec: float,
+    duration_sec: float = DEFAULT_CLIP_DURATION_SEC,
 ) -> str:
     """Build prompt for single-frame short-clip `--ai-note` + `overlay_position` inference."""
     return "\n".join(
         [
-            f"You are curating a personal '1 second everyday' video journal for {day.date}.",
+            f"You are curating a personal everyday video journal for {day.date}.",
             f"Attached is a representative frame from the day's short clip: {candidate.path} "
             f"(duration: {candidate.duration_sec:.2f}s, {candidate.width}x{candidate.height}).",
             "",
-            f"Set `selected_index` to 0 and `start_sec` to {start_sec:.2f}.",
+            f"Set `selected_index` to 0, `start_sec` to {start_sec:.2f}, and `duration_sec` to {duration_sec:.2f}.",
             "Choose `overlay_position` from bottom_left, bottom_right, top_left, top_right",
             "so a small date stamp will NOT cover faces, primary subjects, or key visual content.",
             "Provide a brief `reason` describing the scene.",
@@ -224,49 +295,86 @@ def _parse_response(response: Any) -> GeminiSelectionResponse:
     return GeminiSelectionResponse.model_validate_json(text)
 
 
+def _resolve_target_duration(
+    requested_duration: float | None,
+    duration_policy: DurationPolicy,
+) -> float:
+    """Resolve target duration from policy and AI response (with 0.5s adaptive snapping)."""
+    if duration_policy.mode == "fixed":
+        return duration_policy.clip_duration_sec
+
+    if requested_duration is None or math.isnan(float(requested_duration)):
+        return duration_policy.min_duration_sec
+
+    snapped = round(float(requested_duration) * 2.0) / 2.0
+    return min(
+        max(snapped, duration_policy.min_duration_sec),
+        duration_policy.max_duration_sec,
+    )
+
+
 def _clamp_window(
     candidate: Candidate,
     requested_start: float,
     day_date: str,
+    *,
+    target_duration: float = DEFAULT_CLIP_DURATION_SEC,
 ) -> tuple[float, float]:
     """Validate and clamp (start_sec, duration_sec) for a candidate clip."""
-    if candidate.duration_sec < TARGET_CLIP_DURATION_SEC:
+    if candidate.duration_sec < target_duration:
         logger.warning(
-            "Day %s clip %s is shorter than 1.0s (%.3fs); using full clip duration.",
+            "Day %s clip %s is shorter than %s (%.3fs); using full clip duration.",
             day_date,
             candidate.path,
+            _format_seconds(target_duration),
             candidate.duration_sec,
         )
         return 0.0, round(candidate.duration_sec, 3)
 
-    max_start = max(0.0, candidate.duration_sec - TARGET_CLIP_DURATION_SEC)
+    max_start = max(0.0, candidate.duration_sec - target_duration)
     clamped_start = min(max(0.0, float(requested_start)), max_start)
-    return round(clamped_start, 3), TARGET_CLIP_DURATION_SEC
+    return round(clamped_start, 3), round(target_duration, 3)
 
 
 def _centered_short_window(
     candidate: Candidate,
     day_date: str,
+    *,
+    duration_policy: DurationPolicy = DurationPolicy(),
 ) -> tuple[float, float]:
     """Compute centered (start_sec, duration_sec) for a short single-clip day."""
-    if candidate.duration_sec < TARGET_CLIP_DURATION_SEC:
-        logger.warning(
-            "Day %s clip %s is shorter than 1.0s (%.3fs); using full clip duration.",
-            day_date,
-            candidate.path,
-            candidate.duration_sec,
-        )
-        return 0.0, round(candidate.duration_sec, 3)
-    if candidate.duration_sec <= TARGET_CLIP_DURATION_SEC:
-        return 0.0, TARGET_CLIP_DURATION_SEC
-    start_sec = round((candidate.duration_sec - TARGET_CLIP_DURATION_SEC) / 2.0, 2)
-    return start_sec, TARGET_CLIP_DURATION_SEC
+    clip_dur = candidate.duration_sec
+    if duration_policy.mode == "adaptive":
+        if clip_dur <= duration_policy.max_duration_sec:
+            if clip_dur < duration_policy.min_duration_sec:
+                logger.warning(
+                    "Day %s clip %s is shorter than %s (%.3fs); using full clip duration.",
+                    day_date,
+                    candidate.path,
+                    _format_seconds(duration_policy.min_duration_sec),
+                    clip_dur,
+                )
+            return 0.0, round(clip_dur, 3)
+        start_sec = round((clip_dur - duration_policy.max_duration_sec) / 2.0, 2)
+        return start_sec, round(duration_policy.max_duration_sec, 3)
+
+    target = duration_policy.clip_duration_sec
+    if clip_dur <= target:
+        if clip_dur < target:
+            logger.warning(
+                "Day %s clip %s is shorter than %s (%.3fs); using full clip duration.",
+                day_date,
+                candidate.path,
+                _format_seconds(target),
+                clip_dur,
+            )
+        return 0.0, round(clip_dur, 3)
+    start_sec = round((clip_dur - target) / 2.0, 2)
+    return start_sec, round(target, 3)
 
 
 def _format_threshold(threshold_sec: float) -> str:
-    if abs(threshold_sec - round(threshold_sec, 1)) < 1e-9:
-        return f"{threshold_sec:.1f}s"
-    return f"{threshold_sec:g}s"
+    return _format_seconds(threshold_sec)
 
 
 def _is_fast_path_eligible(
@@ -312,10 +420,15 @@ def _select_fast_path(
     *,
     day: DayEntry,
     short_threshold: float,
+    duration_policy: DurationPolicy = DurationPolicy(),
 ) -> tuple[Selection, str | None]:
     """Tier 1: Zero-token auto-centering for short single-clip days."""
     candidate = day.candidates[0]
-    start_sec, duration_sec = _centered_short_window(candidate, day.date)
+    start_sec, duration_sec = _centered_short_window(
+        candidate,
+        day.date,
+        duration_policy=duration_policy,
+    )
     threshold_label = _format_threshold(short_threshold)
     selection = Selection(
         path=candidate.path,
@@ -334,6 +447,7 @@ def _select_single_frame_note(
     model: str,
     day: DayEntry,
     inbox_dir: Path,
+    duration_policy: DurationPolicy = DurationPolicy(),
 ) -> tuple[Selection, str | None]:
     """Extract 1 centered keyframe JPEG and send inline to Gemini for note + overlay."""
     from google.genai import types
@@ -345,7 +459,11 @@ def _select_single_frame_note(
             f"Candidate file missing for {day.date}: {video_path}"
         )
 
-    start_sec, duration_sec = _centered_short_window(candidate, day.date)
+    start_sec, duration_sec = _centered_short_window(
+        candidate,
+        day.date,
+        duration_policy=duration_policy,
+    )
     mid_ts = start_sec + (duration_sec / 2.0)
 
     with tempfile.TemporaryDirectory(prefix="one_sec_frame_") as tmp_dir:
@@ -356,7 +474,7 @@ def _select_single_frame_note(
             mime_type="image/jpeg",
         )
 
-    prompt = _build_single_frame_note_prompt(day, candidate, start_sec)
+    prompt = _build_single_frame_note_prompt(day, candidate, start_sec, duration_sec)
     response = client.models.generate_content(
         model=model,
         contents=[frame_part, prompt],
@@ -392,6 +510,7 @@ def _select_contact_sheet(
     day: DayEntry,
     inbox_dir: Path,
     ai_note: bool,
+    duration_policy: DurationPolicy = DurationPolicy(),
 ) -> tuple[Selection, str | None]:
     """Tier 2: Generate inline JPEG contact sheets and run Gemini inference."""
     from google.genai import types
@@ -418,7 +537,11 @@ def _select_contact_sheet(
                 )
             )
 
-    prompt = _build_contact_sheet_prompt(day, ai_note=ai_note)
+    prompt = _build_contact_sheet_prompt(
+        day,
+        ai_note=ai_note,
+        duration_policy=duration_policy,
+    )
     response = client.models.generate_content(
         model=model,
         contents=[*image_parts, prompt],
@@ -436,7 +559,13 @@ def _select_contact_sheet(
         )
 
     chosen = day.candidates[parsed.selected_index]
-    start_sec, duration_sec = _clamp_window(chosen, parsed.start_sec, day.date)
+    target_duration = _resolve_target_duration(parsed.duration_sec, duration_policy)
+    start_sec, duration_sec = _clamp_window(
+        chosen,
+        parsed.start_sec,
+        day.date,
+        target_duration=target_duration,
+    )
     overlay_position = (
         parsed.overlay_position
         if parsed.overlay_position in VALID_OVERLAY_POSITIONS
@@ -462,6 +591,7 @@ def _select_video(
     day: DayEntry,
     inbox_dir: Path,
     ai_note: bool,
+    duration_policy: DurationPolicy = DurationPolicy(),
 ) -> tuple[Selection, str | None]:
     """Legacy RFC-0001: Upload full videos via Gemini File API and clean up uploads."""
     from google.genai import types
@@ -483,7 +613,11 @@ def _select_video(
             uploaded = _wait_for_file_active(client, uploaded)
             uploaded_files[-1] = uploaded
 
-        prompt = _build_prompt(day, ai_note=ai_note)
+        prompt = _build_prompt(
+            day,
+            ai_note=ai_note,
+            duration_policy=duration_policy,
+        )
         contents: list[Any] = [*uploaded_files, prompt]
         response = client.models.generate_content(
             model=model,
@@ -511,7 +645,13 @@ def _select_video(
         )
 
     chosen = day.candidates[parsed.selected_index]
-    start_sec, duration_sec = _clamp_window(chosen, parsed.start_sec, day.date)
+    target_duration = _resolve_target_duration(parsed.duration_sec, duration_policy)
+    start_sec, duration_sec = _clamp_window(
+        chosen,
+        parsed.start_sec,
+        day.date,
+        target_duration=target_duration,
+    )
     overlay_position = (
         parsed.overlay_position
         if parsed.overlay_position in VALID_OVERLAY_POSITIONS
@@ -540,7 +680,8 @@ def select_days(
     api_key: str | None = None,
     client: Any | None = None,
     mode: str = DEFAULT_SELECT_MODE,
-    short_threshold: float = DEFAULT_SHORT_THRESHOLD_SEC,
+    short_threshold: float | None = None,
+    duration_policy: DurationPolicy | None = None,
     workers: int = DEFAULT_WORKERS,
     on_progress: Callable[[str], None] | None = None,
 ) -> SelectResult:
@@ -549,10 +690,11 @@ def select_days(
         raise SelectorError(
             f"Invalid selection mode {mode!r}; expected one of {VALID_SELECT_MODES}."
         )
-    if short_threshold < 0:
-        raise SelectorError(
-            f"short_threshold must be >= 0, got {short_threshold}."
-        )
+    policy = duration_policy if duration_policy is not None else DurationPolicy()
+    try:
+        resolved_threshold = effective_short_threshold(policy, short_threshold)
+    except ValueError as exc:
+        raise SelectorError(str(exc)) from exc
 
     manifest = load_manifest(manifest_path)
     inbox_dir = resolve_inbox_dir(manifest, manifest_path)
@@ -580,7 +722,7 @@ def select_days(
         not _is_fast_path_eligible(
             manifest.days[date_key],
             mode=mode,
-            short_threshold=short_threshold,
+            short_threshold=resolved_threshold,
             ai_note=ai_note,
         )
         for date_key in eligible_dates
@@ -604,14 +746,14 @@ def select_days(
         if _is_fast_path_eligible(
             day,
             mode=mode,
-            short_threshold=short_threshold,
+            short_threshold=resolved_threshold,
             ai_note=ai_note,
         ):
             mode_label = "fast-path"
         elif _is_single_frame_note_eligible(
             day,
             mode=mode,
-            short_threshold=short_threshold,
+            short_threshold=resolved_threshold,
             ai_note=ai_note,
         ):
             mode_label = "keyframe + ai-note"
@@ -627,17 +769,18 @@ def select_days(
             if _is_fast_path_eligible(
                 day,
                 mode=mode,
-                short_threshold=short_threshold,
+                short_threshold=resolved_threshold,
                 ai_note=ai_note,
             ):
                 selection, note = _select_fast_path(
                     day=day,
-                    short_threshold=short_threshold,
+                    short_threshold=resolved_threshold,
+                    duration_policy=policy,
                 )
             elif _is_single_frame_note_eligible(
                 day,
                 mode=mode,
-                short_threshold=short_threshold,
+                short_threshold=resolved_threshold,
                 ai_note=ai_note,
             ):
                 selection, note = _select_single_frame_note(
@@ -645,6 +788,7 @@ def select_days(
                     model=model,
                     day=day,
                     inbox_dir=inbox_dir,
+                    duration_policy=policy,
                 )
             elif mode == "video":
                 selection, note = _select_video(
@@ -653,6 +797,7 @@ def select_days(
                     day=day,
                     inbox_dir=inbox_dir,
                     ai_note=ai_note,
+                    duration_policy=policy,
                 )
             else:
                 selection, note = _select_contact_sheet(
@@ -661,6 +806,7 @@ def select_days(
                     day=day,
                     inbox_dir=inbox_dir,
                     ai_note=ai_note,
+                    duration_policy=policy,
                 )
             return date_key, selection, note, None
         except Exception as exc:
@@ -695,7 +841,8 @@ def select_days(
             if on_progress:
                 on_progress(
                     f"  [select {done_count}/{total_eligible}] {date_key} -> "
-                    f"{selection.path} @ {selection.start_sec:.2f}s ({selection.overlay_position})"
+                    f"{selection.path} @ {selection.start_sec:.2f}s "
+                    f"({selection.duration_sec:.2f}s, {selection.overlay_position})"
                 )
 
     if effective_workers == 1:

@@ -11,7 +11,12 @@ from typing import Any
 import pytest
 
 from one_sec.cli import main as cli_main
-from one_sec.config import load_config
+from one_sec.config import (
+    DurationPolicy,
+    effective_short_threshold,
+    load_config,
+    resolve_duration_policy,
+)
 from one_sec.manifest import Selection, load_manifest, save_manifest
 from one_sec.scanner import scan_inbox
 from one_sec.selector import SelectorError, select_days
@@ -439,3 +444,356 @@ def test_cli_select_and_build_mode_and_short_threshold(
     assert day.selected is not None
     assert day.selected.source == "auto"
     assert day.selected.ai_reason == "Short single clip (<= 2.5s); auto-centered without LLM."
+
+
+# --- RFC-0003 Flexible Per-Clip Duration Tests ---
+
+
+def test_duration_policy_validation_and_dynamic_short_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ONE_SEC_SHORT_THRESHOLD_SEC", raising=False)
+    monkeypatch.delenv("ONE_SEC_CLIP_DURATION", raising=False)
+    monkeypatch.delenv("ONE_SEC_MIN_DURATION", raising=False)
+    monkeypatch.delenv("ONE_SEC_MAX_DURATION", raising=False)
+
+    cfg = load_config()
+    assert cfg.short_threshold_sec is None
+    assert cfg.duration_policy == DurationPolicy(
+        mode="fixed",
+        clip_duration_sec=1.0,
+        min_duration_sec=1.5,
+        max_duration_sec=3.0,
+    )
+
+    # Dynamic short threshold scaling
+    assert effective_short_threshold(DurationPolicy(mode="fixed", clip_duration_sec=1.0), None) == 2.0
+    assert effective_short_threshold(DurationPolicy(mode="fixed", clip_duration_sec=0.5), None) == 2.0
+    assert effective_short_threshold(DurationPolicy(mode="fixed", clip_duration_sec=2.0), None) == 3.0
+    assert (
+        effective_short_threshold(
+            DurationPolicy(mode="adaptive", min_duration_sec=1.5, max_duration_sec=3.0),
+            None,
+        )
+        == 4.0
+    )
+    # Explicit 0 disables fast path
+    assert effective_short_threshold(DurationPolicy(mode="fixed", clip_duration_sec=2.0), 0.0) == 0.0
+
+    # min == max normalizes to fixed mode
+    equal_policy = DurationPolicy(mode="adaptive", min_duration_sec=2.0, max_duration_sec=2.0)
+    assert equal_policy.mode == "fixed"
+    assert equal_policy.clip_duration_sec == 2.0
+    assert effective_short_threshold(equal_policy, None) == 3.0
+
+    # Env vars resolve cleanly; ONE_SEC_CLIP_DURATION does not conflict with --adaptive
+    monkeypatch.setenv("ONE_SEC_CLIP_DURATION", "2.0")
+    monkeypatch.setenv("ONE_SEC_MIN_DURATION", "1.5")
+    monkeypatch.setenv("ONE_SEC_MAX_DURATION", "2.5")
+    assert resolve_duration_policy().clip_duration_sec == 2.0
+    adaptive_policy = resolve_duration_policy(adaptive=True)
+    assert adaptive_policy.mode == "adaptive"
+    assert adaptive_policy.min_duration_sec == 1.5
+    assert adaptive_policy.max_duration_sec == 2.5
+
+    # Invalid bounds
+    with pytest.raises(ValueError, match="clip_duration_sec"):
+        DurationPolicy(clip_duration_sec=0.4)
+    with pytest.raises(ValueError, match="clip_duration_sec"):
+        DurationPolicy(clip_duration_sec=5.5)
+    with pytest.raises(ValueError, match="min_duration_sec"):
+        DurationPolicy(mode="adaptive", min_duration_sec=3.0, max_duration_sec=1.5)
+    with pytest.raises(ValueError, match="Cannot combine"):
+        resolve_duration_policy(adaptive=True, clip_duration_override=2.0)
+
+
+def test_fixed_2s_fast_path_scaling_and_short_clip_clamping(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    # Day 1: 2.6s clip -> qualifies for dynamic 3.0s fast path, centered at 0.3s
+    make_synthetic_clip(inbox / "2026-12-27" / "med.mp4", duration=2.6, color="navy")
+    # Day 2: 1.4s clip -> shorter than 2.0s target, clamped to full duration with warning
+    make_synthetic_clip(inbox / "2026-12-28" / "short.mp4", duration=1.4, color="green")
+    scan_inbox(inbox, manifest_path)
+
+    policy = DurationPolicy(mode="fixed", clip_duration_sec=2.0)
+    with caplog.at_level(logging.WARNING):
+        res = select_days(manifest_path, api_key=None, mode="auto", duration_policy=policy)
+
+    assert res.selected == 2
+    assert res.errors == []
+
+    manifest = load_manifest(manifest_path)
+    d1 = manifest.days["2026-12-27"].selected
+    assert d1 is not None
+    assert d1.source == "auto"
+    assert d1.duration_sec == 2.0
+    assert 0.25 <= d1.start_sec <= 0.35
+    assert d1.ai_reason == "Short single clip (<= 3.0s); auto-centered without LLM."
+
+    d2 = manifest.days["2026-12-28"].selected
+    assert d2 is not None
+    assert d2.source == "auto"
+    assert d2.start_sec == 0.0
+    assert 1.3 <= d2.duration_sec <= 1.5
+    assert any("shorter than 2.0s" in rec.message for rec in caplog.records)
+
+
+def test_fixed_2s_contact_sheet_ignores_ai_duration_and_clamps_tail(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    make_synthetic_clip(inbox / "2026-12-28" / "long.mp4", duration=3.5, color="blue")
+    scan_inbox(inbox, manifest_path)
+
+    client = _FakeClient(
+        [
+            {
+                "selected_index": 0,
+                "start_sec": 99.0,  # tail overrun: must clamp to duration - 2.0 (~1.5)
+                "duration_sec": 3.0,  # must be ignored in fixed mode
+                "overlay_position": "top_left",
+                "reason": "Steady scene",
+                "note": None,
+            }
+        ]
+    )
+
+    policy = DurationPolicy(mode="fixed", clip_duration_sec=2.0)
+    res = select_days(
+        manifest_path,
+        client=client,
+        mode="contact-sheet",
+        duration_policy=policy,
+    )
+    assert res.selected == 1
+    assert len(client.models.calls) == 1
+    prompt_text = client.models.calls[0]["contents"][-1]
+    assert "2.0s" in prompt_text
+    assert "[start_sec, start_sec + 2.0s]" in prompt_text
+
+    sel = load_manifest(manifest_path).days["2026-12-28"].selected
+    assert sel is not None
+    assert sel.duration_sec == 2.0
+    assert 1.4 <= sel.start_sec <= 1.6
+
+
+def test_short_threshold_zero_disables_fast_path(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    make_synthetic_clip(inbox / "2026-12-28" / "short.mp4", duration=1.4, color="red")
+    scan_inbox(inbox, manifest_path)
+
+    client = _FakeClient(
+        [
+            {
+                "selected_index": 0,
+                "start_sec": 0.1,
+                "duration_sec": None,
+                "overlay_position": "bottom_right",
+                "reason": "Forced LLM via short_threshold=0",
+                "note": None,
+            }
+        ]
+    )
+
+    res = select_days(
+        manifest_path,
+        client=client,
+        mode="auto",
+        short_threshold=0.0,
+        duration_policy=DurationPolicy(mode="fixed", clip_duration_sec=1.0),
+    )
+    assert res.selected == 1
+    assert len(client.models.calls) == 1
+    sel = load_manifest(manifest_path).days["2026-12-28"].selected
+    assert sel is not None
+    assert sel.source == "ai"
+
+
+def test_adaptive_snapping_null_out_of_range_and_tail_clamping(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    # 5 days with long clips (> 4.0s) so all go through contact-sheet AI path
+    make_synthetic_clip(inbox / "2026-12-24" / "c1.mp4", duration=4.5, color="red")
+    make_synthetic_clip(inbox / "2026-12-25" / "c2.mp4", duration=4.5, color="green")
+    make_synthetic_clip(inbox / "2026-12-26" / "c3.mp4", duration=4.5, color="blue")
+    make_synthetic_clip(inbox / "2026-12-27" / "c4.mp4", duration=4.5, color="yellow")
+    make_synthetic_clip(inbox / "2026-12-28" / "c5.mp4", duration=2.0, color="purple")
+    scan_inbox(inbox, manifest_path)
+
+    client = _FakeClient(
+        [
+            # Day 1: 2.3 -> snaps to 2.5; start_sec=3.0 overruns 4.5s -> clamped to ~2.0
+            {
+                "selected_index": 0,
+                "start_sec": 3.0,
+                "duration_sec": 2.3,
+                "overlay_position": "bottom_left",
+                "reason": "Active scene",
+                "note": None,
+            },
+            # Day 2: 2.2 -> snaps to 2.0
+            {
+                "selected_index": 0,
+                "start_sec": 1.0,
+                "duration_sec": 2.2,
+                "overlay_position": "top_right",
+                "reason": "Moderate motion",
+                "note": None,
+            },
+            # Day 3: null -> falls back to min_duration (1.5)
+            {
+                "selected_index": 0,
+                "start_sec": 0.5,
+                "duration_sec": None,
+                "overlay_position": "bottom_right",
+                "reason": "Missing duration",
+                "note": None,
+            },
+            # Day 4: out-of-range 9.9 -> snaps & clamps to max_duration (3.0)
+            {
+                "selected_index": 0,
+                "start_sec": 0.5,
+                "duration_sec": 9.9,
+                "overlay_position": "top_left",
+                "reason": "Very active",
+                "note": None,
+            },
+            # Day 5: 2.0s clip, AI asks for 3.0s -> clamps to full 2.0s with warning
+            {
+                "selected_index": 0,
+                "start_sec": 0.5,
+                "duration_sec": 3.0,
+                "overlay_position": "bottom_left",
+                "reason": "Short source for requested 3.0s",
+                "note": None,
+            },
+        ]
+    )
+
+    policy = DurationPolicy(mode="adaptive", min_duration_sec=1.5, max_duration_sec=3.0)
+    with caplog.at_level(logging.WARNING):
+        res = select_days(
+            manifest_path,
+            client=client,
+            mode="contact-sheet",
+            duration_policy=policy,
+            workers=1,
+        )
+
+    assert res.selected == 5
+    assert res.errors == []
+
+    # Verify adaptive contact-sheet prompt instructs scene-tier sizing
+    prompt_text = client.models.calls[0]["contents"][-1]
+    assert "0.5s increments" in prompt_text
+    assert "static/scenery" in prompt_text
+
+    manifest = load_manifest(manifest_path)
+    d1 = manifest.days["2026-12-24"].selected
+    assert d1 is not None
+    assert d1.duration_sec == 2.5
+    assert 1.9 <= d1.start_sec <= 2.1
+
+    d2 = manifest.days["2026-12-25"].selected
+    assert d2 is not None
+    assert d2.duration_sec == 2.0
+    assert d2.start_sec == 1.0
+
+    d3 = manifest.days["2026-12-26"].selected
+    assert d3 is not None
+    assert d3.duration_sec == 1.5
+    assert d3.start_sec == 0.5
+
+    d4 = manifest.days["2026-12-27"].selected
+    assert d4 is not None
+    assert d4.duration_sec == 3.0
+    assert d4.start_sec == 0.5
+
+    d5 = manifest.days["2026-12-28"].selected
+    assert d5 is not None
+    assert d5.start_sec == 0.0
+    assert 1.9 <= d5.duration_sec <= 2.1
+    assert any("shorter than 3.0s" in rec.message for rec in caplog.records)
+
+
+def test_adaptive_fast_path_tiers_and_warnings(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    # Day 1: 1.2s (< min 1.5s) -> keep full clip + warning
+    make_synthetic_clip(inbox / "2026-12-26" / "tiny.mp4", duration=1.2, color="red")
+    # Day 2: 2.4s (between min 1.5s and max 3.0s) -> keep full clip, NO warning
+    make_synthetic_clip(inbox / "2026-12-27" / "mid.mp4", duration=2.4, color="green")
+    # Day 3: 3.6s (between max 3.0s and threshold 4.0s) -> center 3.0s, NO warning
+    make_synthetic_clip(inbox / "2026-12-28" / "longer.mp4", duration=3.6, color="blue")
+    scan_inbox(inbox, manifest_path)
+
+    policy = DurationPolicy(mode="adaptive", min_duration_sec=1.5, max_duration_sec=3.0)
+    with caplog.at_level(logging.WARNING):
+        res = select_days(manifest_path, api_key=None, mode="auto", duration_policy=policy)
+
+    assert res.selected == 3
+    assert res.errors == []
+
+    manifest = load_manifest(manifest_path)
+    d1 = manifest.days["2026-12-26"].selected
+    assert d1 is not None
+    assert d1.start_sec == 0.0
+    assert 1.1 <= d1.duration_sec <= 1.3
+
+    d2 = manifest.days["2026-12-27"].selected
+    assert d2 is not None
+    assert d2.start_sec == 0.0
+    assert 2.3 <= d2.duration_sec <= 2.5
+
+    d3 = manifest.days["2026-12-28"].selected
+    assert d3 is not None
+    assert d3.duration_sec == 3.0
+    assert 0.25 <= d3.start_sec <= 0.35
+
+    warning_msgs = [rec.message for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warning_msgs) == 1
+    assert "2026-12-26" in warning_msgs[0]
+    assert "shorter than 1.5s" in warning_msgs[0]
+
+
+def test_adaptive_min_equals_max_behaves_as_fixed(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    manifest_path = tmp_path / "manifest.json"
+    make_synthetic_clip(inbox / "2026-12-28" / "long.mp4", duration=4.0, color="teal")
+    scan_inbox(inbox, manifest_path)
+
+    client = _FakeClient(
+        [
+            {
+                "selected_index": 0,
+                "start_sec": 1.0,
+                "duration_sec": 3.0,  # ignored because min == max -> fixed 2.0s
+                "overlay_position": "bottom_left",
+                "reason": "Fixed via equal bounds",
+                "note": None,
+            }
+        ]
+    )
+
+    policy = DurationPolicy(mode="adaptive", min_duration_sec=2.0, max_duration_sec=2.0)
+    res = select_days(
+        manifest_path,
+        client=client,
+        mode="video",
+        duration_policy=policy,
+    )
+    assert res.selected == 1
+    prompt_text = client.models.calls[0]["contents"][-1]
+    assert "Set `duration_sec` to null." in prompt_text
+
+    sel = load_manifest(manifest_path).days["2026-12-28"].selected
+    assert sel is not None
+    assert sel.duration_sec == 2.0
+    assert sel.start_sec == 1.0

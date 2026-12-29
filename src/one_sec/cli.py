@@ -58,7 +58,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # one-sec select
     p_select = subparsers.add_parser(
         "select",
-        help="Use Gemini to pick the best clip and 1-second window for each unselected day.",
+        help="Use Gemini to pick the best clip and highlight window for each unselected day.",
     )
     p_select.add_argument(
         "--manifest",
@@ -103,7 +103,42 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Max duration in seconds for the zero-token short-clip fast path "
-            "(default: ONE_SEC_SHORT_THRESHOLD_SEC or 2.0)."
+            "(default: ONE_SEC_SHORT_THRESHOLD_SEC or max(2.0, target_upper + 1.0))."
+        ),
+    )
+    p_select.add_argument(
+        "--clip-duration",
+        type=float,
+        default=None,
+        help=(
+            "Fixed target clip duration in seconds, 0.5-5.0 "
+            "(default: ONE_SEC_CLIP_DURATION or 1.0)."
+        ),
+    )
+    p_select.add_argument(
+        "--adaptive",
+        action="store_true",
+        help=(
+            "Enable AI-adaptive per-day clip duration within [--min-duration, --max-duration] "
+            "snapped to 0.5s increments."
+        ),
+    )
+    p_select.add_argument(
+        "--min-duration",
+        type=float,
+        default=None,
+        help=(
+            "Lower duration bound in seconds for --adaptive mode, 0.5-5.0 "
+            "(default: ONE_SEC_MIN_DURATION or 1.5)."
+        ),
+    )
+    p_select.add_argument(
+        "--max-duration",
+        type=float,
+        default=None,
+        help=(
+            "Upper duration bound in seconds for --adaptive mode, 0.5-5.0 "
+            "(default: ONE_SEC_MAX_DURATION or 3.0)."
         ),
     )
     p_select.add_argument(
@@ -232,7 +267,42 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Max duration in seconds for the zero-token short-clip fast path "
-            "(default: ONE_SEC_SHORT_THRESHOLD_SEC or 2.0)."
+            "(default: ONE_SEC_SHORT_THRESHOLD_SEC or max(2.0, target_upper + 1.0))."
+        ),
+    )
+    p_build.add_argument(
+        "--clip-duration",
+        type=float,
+        default=None,
+        help=(
+            "Fixed target clip duration in seconds, 0.5-5.0 "
+            "(default: ONE_SEC_CLIP_DURATION or 1.0)."
+        ),
+    )
+    p_build.add_argument(
+        "--adaptive",
+        action="store_true",
+        help=(
+            "Enable AI-adaptive per-day clip duration within [--min-duration, --max-duration] "
+            "snapped to 0.5s increments."
+        ),
+    )
+    p_build.add_argument(
+        "--min-duration",
+        type=float,
+        default=None,
+        help=(
+            "Lower duration bound in seconds for --adaptive mode, 0.5-5.0 "
+            "(default: ONE_SEC_MIN_DURATION or 1.5)."
+        ),
+    )
+    p_build.add_argument(
+        "--max-duration",
+        type=float,
+        default=None,
+        help=(
+            "Upper duration bound in seconds for --adaptive mode, 0.5-5.0 "
+            "(default: ONE_SEC_MAX_DURATION or 3.0)."
         ),
     )
     p_build.add_argument(
@@ -275,6 +345,10 @@ def _cmd_select(args: argparse.Namespace) -> int:
     cfg = load_config(
         model_override=args.model,
         short_threshold_override=args.short_threshold,
+        adaptive=args.adaptive,
+        clip_duration_override=args.clip_duration,
+        min_duration_override=args.min_duration,
+        max_duration_override=args.max_duration,
     )
     result = select_days(
         args.manifest,
@@ -285,6 +359,7 @@ def _cmd_select(args: argparse.Namespace) -> int:
         api_key=cfg.gemini_api_key,
         mode=args.mode,
         short_threshold=cfg.short_threshold_sec,
+        duration_policy=cfg.duration_policy,
         workers=args.workers,
         on_progress=_print_progress,
     )
@@ -325,6 +400,10 @@ def _cmd_build(args: argparse.Namespace) -> int:
         font_override=args.font,
         cache_dir_override=args.cache_dir,
         short_threshold_override=args.short_threshold,
+        adaptive=args.adaptive,
+        clip_duration_override=args.clip_duration,
+        min_duration_override=args.min_duration,
+        max_duration_override=args.max_duration,
     )
     scan_res = scan_inbox(
         args.inbox_dir,
@@ -348,6 +427,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         api_key=cfg.gemini_api_key,
         mode=args.mode,
         short_threshold=cfg.short_threshold_sec,
+        duration_policy=cfg.duration_policy,
         workers=args.workers,
         on_progress=_print_progress,
     )

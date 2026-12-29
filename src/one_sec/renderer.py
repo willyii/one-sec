@@ -203,7 +203,7 @@ def _build_video_filter(
 
 def _build_audio_filter(*, duration_sec: float, has_audio: bool) -> str:
     dur = max(0.05, duration_sec)
-    fade = min(0.03, dur / 4.0)
+    fade = min(0.06, dur * 0.03) if dur >= 1.5 else min(0.03, dur / 4.0)
     fade_out_st = max(0.0, dur - fade)
 
     if has_audio:

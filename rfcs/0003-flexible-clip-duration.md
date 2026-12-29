@@ -1,6 +1,6 @@
 # RFC-0003: Flexible Per-Clip Duration (Hybrid Fixed & Adaptive 1s–3s)
 
-- **Status**: Draft
+- **Status**: Implemented
 - **Author**: WillYii / Agent
 - **Created**: 2026-12-28
 - **Updated**: 2026-12-28
@@ -99,11 +99,11 @@ Validation rules:
 
 ## 7. Acceptance Criteria & Verification
 
-- [ ] `uv run pytest -v` passes all existing tests plus new tests for `--clip-duration`, `--adaptive` (`0.5s` snapping and clamping), dynamic `--short-threshold`, and mixed-duration rendering.
-- [ ] `one-sec select --clip-duration 2.0` selects `2.0s` windows (clamping clips `< 2.0s` with a warning) and auto-scales the zero-token fast path threshold to `3.0s` when `--short-threshold` is unset.
-- [ ] `one-sec select --adaptive --min-duration 1.5 --max-duration 3.0` snaps Gemini's chosen duration to `0.5s` increments within `[1.5, 3.0]` and clamps against source duration.
-- [ ] `one-sec render` seamlessly concatenates a manifest with mixed per-day durations (e.g., `1.0s`, `2.0s`, `2.5s`) into a playable `1920x1080` 30fps `.mp4` whose total duration matches the sum of segment durations.
-- [ ] Combining `--clip-duration` with `--adaptive` or passing `min > max` fails fast with a clear CLI error.
+- [x] `uv run pytest -v` passes all existing tests plus new tests for `--clip-duration`, `--adaptive` (`0.5s` snapping and clamping), dynamic `--short-threshold`, and mixed-duration rendering.
+- [x] `one-sec select --clip-duration 2.0` selects `2.0s` windows (clamping clips `< 2.0s` with a warning) and auto-scales the zero-token fast path threshold to `3.0s` when `--short-threshold` is unset.
+- [x] `one-sec select --adaptive --min-duration 1.5 --max-duration 3.0` snaps Gemini's chosen duration to `0.5s` increments within `[1.5, 3.0]` and clamps against source duration.
+- [x] `one-sec render` seamlessly concatenates a manifest with mixed per-day durations (e.g., `1.0s`, `2.0s`, `2.5s`) into a playable `1920x1080` 30fps `.mp4` whose total duration matches the sum of segment durations.
+- [x] Combining `--clip-duration` with `--adaptive` or passing `min > max` fails fast with a clear CLI error.
 
 ## 8. Open Questions
 
@@ -111,4 +111,11 @@ Validation rules:
 
 ## 9. Implementation Notes
 
-*(To be filled in during or after implementation.)*
+- **Key files modified / added**:
+  - `src/one_sec/config.py`: Added `DurationPolicy` (with `[0.5, 5.0]` bounds, `min <= max` validation, and `min == max` normalization to fixed mode), `resolve_duration_policy` (`ONE_SEC_CLIP_DURATION`, `ONE_SEC_MIN_DURATION`, `ONE_SEC_MAX_DURATION`), nullable `Config.short_threshold_sec`, and `effective_short_threshold`.
+  - `src/one_sec/cli.py`: Added `--clip-duration`, `--adaptive`, `--min-duration`, and `--max-duration` to `one-sec select` and `one-sec build` with fail-fast validation; kept `one-sec render` strictly manifest-driven.
+  - `src/one_sec/selector.py`: Added `duration_sec: float | None` to `GeminiSelectionResponse`, generalized Tier 1 fast path, single-frame note, contact-sheet, and video selectors/prompts for fixed and adaptive duration policies, and added `0.5s` bucket snapping with `null`/out-of-range/tail-overrun/short-source clamping.
+  - `src/one_sec/renderer.py`: Updated `_build_audio_filter` to use `fade = min(0.06, dur * 0.03)` for `dur >= 1.5` (preserving `min(0.03, dur / 4.0)` for `< 1.5`) without changing `-c copy` concat or segment cache keys.
+  - `.env.example` & `README.md`: Documented the new environment variables, CLI flags, dynamic `--short-threshold` behavior, and `--mode video` recommendation for adaptive pacing.
+  - `tests/test_cli.py`, `tests/test_selector.py`, `tests/test_renderer.py`: Added unit and end-to-end FFmpeg tests covering fixed `2.0s`, adaptive `0.5s` snapping, short-clip/tail clamping, dynamic `--short-threshold`, CLI validation errors, audio fade formulas, and mixed-duration rendering/cache invalidation.
+- **Verification**: Full suite `uv run pytest -v` passed (56/56 tests) and CLI error smoke checks passed via independent Swarm verifier.
