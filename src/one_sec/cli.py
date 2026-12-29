@@ -11,6 +11,8 @@ from typing import Sequence
 from one_sec.config import (
     DEFAULT_MANIFEST_PATH,
     DEFAULT_OUTPUT_PATH,
+    DEFAULT_SELECT_MODE,
+    VALID_SELECT_MODES,
     load_config,
 )
 from one_sec.manifest import ManifestError
@@ -76,6 +78,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "--model",
         default=None,
         help="Override Gemini model name (default: ONE_SEC_MODEL or gemini-2.5-flash).",
+    )
+    p_select.add_argument(
+        "--mode",
+        choices=VALID_SELECT_MODES,
+        default=DEFAULT_SELECT_MODE,
+        help=(
+            "Selection strategy: 'auto' (short-clip fast path + contact sheets), "
+            "'contact-sheet' (inline JPEG grids), or 'video' (full raw video upload). "
+            f"(default: {DEFAULT_SELECT_MODE})."
+        ),
+    )
+    p_select.add_argument(
+        "--short-threshold",
+        type=float,
+        default=None,
+        help=(
+            "Max duration in seconds for the zero-token short-clip fast path "
+            "(default: ONE_SEC_SHORT_THRESHOLD_SEC or 2.0)."
+        ),
     )
 
     # one-sec render
@@ -175,6 +196,25 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override Gemini model name (default: ONE_SEC_MODEL or gemini-2.5-flash).",
     )
+    p_build.add_argument(
+        "--mode",
+        choices=VALID_SELECT_MODES,
+        default=DEFAULT_SELECT_MODE,
+        help=(
+            "Selection strategy: 'auto' (short-clip fast path + contact sheets), "
+            "'contact-sheet' (inline JPEG grids), or 'video' (full raw video upload). "
+            f"(default: {DEFAULT_SELECT_MODE})."
+        ),
+    )
+    p_build.add_argument(
+        "--short-threshold",
+        type=float,
+        default=None,
+        help=(
+            "Max duration in seconds for the zero-token short-clip fast path "
+            "(default: ONE_SEC_SHORT_THRESHOLD_SEC or 2.0)."
+        ),
+    )
 
     return parser
 
@@ -192,7 +232,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
 
 def _cmd_select(args: argparse.Namespace) -> int:
-    cfg = load_config(model_override=args.model)
+    cfg = load_config(
+        model_override=args.model,
+        short_threshold_override=args.short_threshold,
+    )
     result = select_days(
         args.manifest,
         date_filter=args.date_filter,
@@ -200,6 +243,8 @@ def _cmd_select(args: argparse.Namespace) -> int:
         force=args.force,
         model=cfg.model,
         api_key=cfg.gemini_api_key,
+        mode=args.mode,
+        short_threshold=cfg.short_threshold_sec,
     )
     print(
         f"Selection complete: {result.selected} selected, {result.skipped} skipped, "
@@ -235,6 +280,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         model_override=args.model,
         font_override=args.font,
         cache_dir_override=args.cache_dir,
+        short_threshold_override=args.short_threshold,
     )
     scan_res = scan_inbox(args.inbox_dir, args.manifest)
     print(
@@ -250,6 +296,8 @@ def _cmd_build(args: argparse.Namespace) -> int:
         force=args.force,
         model=cfg.model,
         api_key=cfg.gemini_api_key,
+        mode=args.mode,
+        short_threshold=cfg.short_threshold_sec,
     )
     print(
         f"[select] {sel_res.selected} selected, {sel_res.skipped} skipped, "
@@ -292,7 +340,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "build":
             return _cmd_build(args)
         parser.error(f"Unknown command: {args.command}")
-    except (FileNotFoundError, ManifestError, SelectorError, RenderError) as exc:
+    except (FileNotFoundError, ValueError, ManifestError, SelectorError, RenderError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

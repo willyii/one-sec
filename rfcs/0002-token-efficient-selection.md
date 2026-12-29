@@ -1,6 +1,6 @@
 # RFC-0002: Token-Efficient AI Selection (Short-Clip Fast Path & Contact Sheets)
 
-- **Status**: Approved
+- **Status**: Implemented
 - **Author**: WillYii / Agent
 - **Created**: 2026-12-28
 - **Updated**: 2026-12-28
@@ -91,10 +91,10 @@ For days that require Gemini (multiple clips, or a single clip `> short_threshol
 
 ## 7. Acceptance Criteria & Verification
 
-- [ ] `uv run pytest -v` passes all existing RFC-0001 tests plus new tests for short-clip fast path, contact-sheet generation, and `--mode` switching.
-- [ ] Running `one-sec select` on a day with 1 clip `<= 2.0s` (without `--ai-note`) succeeds with **zero** Gemini API calls and works even without `GEMINI_API_KEY` set.
-- [ ] Running `one-sec select` on a longer clip (`> 2.0s`) or multi-clip day in default `auto` mode sends inline JPEG contact sheet(s) without calling `client.files.upload`.
-- [ ] Running `one-sec select --mode video` preserves the original RFC-0001 raw video upload path.
+- [x] `uv run pytest -v` passes all existing RFC-0001 tests plus new tests for short-clip fast path, contact-sheet generation, and `--mode` switching.
+- [x] Running `one-sec select` on a day with 1 clip `<= 2.0s` (without `--ai-note`) succeeds with **zero** Gemini API calls and works even without `GEMINI_API_KEY` set.
+- [x] Running `one-sec select` on a longer clip (`> 2.0s`) or multi-clip day in default `auto` mode sends inline JPEG contact sheet(s) without calling `client.files.upload`.
+- [x] Running `one-sec select --mode video` preserves the original RFC-0001 raw video upload path.
 
 ## 8. Open Questions
 
@@ -104,4 +104,10 @@ For days that require Gemini (multiple clips, or a single clip `> short_threshol
 
 ## 9. Implementation Notes
 
-*(To be filled in during or after implementation.)*
+- **Key files modified/added**:
+  - `src/one_sec/media.py` — Added `compute_contact_sheet_layout`, `generate_contact_sheet` (adaptive `3x3` for `<= 20s`, `4x4` for `> 20s`, interval `>= 1.0s`, auto-rotation, burned `XX.Xs` timestamps, ~1280px compact JPEG), and `extract_keyframe`.
+  - `src/one_sec/manifest.py` — Added `"auto"` to `VALID_SOURCES` (v1 schema backwards-compatible).
+  - `src/one_sec/config.py`, `.env.example`, `src/one_sec/cli.py` — Added `--mode {auto,contact-sheet,video}`, `--short-threshold`, and `ONE_SEC_SHORT_THRESHOLD_SEC`.
+  - `src/one_sec/selector.py` — Implemented Tier 1 zero-token fast path (with lazy `GEMINI_API_KEY` check), single-keyframe `--ai-note` path for short clips, Tier 2 inline JPEG contact-sheet selection (no `files.upload`), and preserved `--mode video`.
+  - `tests/test_media.py`, `tests/test_selector.py`, `tests/test_manifest.py`, `README.md` — Expanded test suite to 32 tests and updated CLI docs.
+- **Verification**: `uv run pytest -v` (32 passed) + independent standalone checks for zero-token fast path without `GEMINI_API_KEY` and `25s` portrait `4x4` contact-sheet JPEG generation.

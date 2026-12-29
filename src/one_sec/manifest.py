@@ -19,7 +19,7 @@ VALID_OVERLAY_POSITIONS: tuple[str, ...] = (
 )
 DEFAULT_OVERLAY_POSITION = "bottom_left"
 
-VALID_SOURCES: tuple[str, ...] = ("ai", "manual")
+VALID_SOURCES: tuple[str, ...] = ("ai", "auto", "manual")
 
 
 class ManifestError(ValueError):

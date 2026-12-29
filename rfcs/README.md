@@ -23,7 +23,7 @@ Design documents for `one-sec`. Every significant architectural decision, new co
 
 ## RFC Index
 
-> **Append-only numbering**: Files remain flat in `rfcs/NNNN-*.md` with sequential IDs, grouped below by milestone/theme for readability. Next unused RFC number: `0003`.
+> **Append-only numbering**: Files remain flat in `rfcs/NNNN-*.md` with sequential IDs, grouped below by milestone/theme for readability. Next unused RFC number: `0006`.
 
 ### Template
 
@@ -36,9 +36,12 @@ Design documents for `one-sec`. Every significant architectural decision, new co
 | RFC | Title | Status | Depends On | Created | Updated |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [0001](./0001-core-architecture-and-local-pipeline.md) | Core Architecture & Local 1-Second Pipeline | Implemented | — | 2026-12-28 | 2026-12-28 |
+| [0002](./0002-token-efficient-selection.md) | Token-Efficient AI Selection (Short-Clip Fast Path & Contact Sheets) | Implemented | 0001 | 2026-12-28 | 2026-12-28 |
 
 ### Upcoming / Planned
 
 | RFC | Title | Status | Depends On | Created | Updated |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [0002](./0002-token-efficient-selection.md) | Token-Efficient AI Selection (Short-Clip Fast Path & Contact Sheets) | Approved | 0001 | 2026-12-28 | 2026-12-28 |
+| [0003](./0003-flexible-clip-duration.md) | Flexible Per-Clip Duration (1s–3s) | Draft (TODO) | 0001 | 2026-12-28 | 2026-12-28 |
+| [0004](./0004-frictionless-mobile-ingestion.md) | Frictionless Mobile Video Ingestion | Draft (TODO) | 0001 | 2026-12-28 | 2026-12-28 |
+| [0005](./0005-mobile-reel-access-and-delivery.md) | Mobile-First Reel Access & Delivery | Draft (TODO) | 0001, 0004 | 2026-12-28 | 2026-12-28 |

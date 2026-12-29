@@ -15,6 +15,9 @@ DEFAULT_MODEL = "gemini-2.5-flash"
 DEFAULT_MANIFEST_PATH = Path("manifest.json")
 DEFAULT_OUTPUT_PATH = Path("output/reel.mp4")
 DEFAULT_CACHE_DIR = Path(".one-sec-cache")
+DEFAULT_SELECT_MODE = "auto"
+VALID_SELECT_MODES: tuple[str, ...] = ("auto", "contact-sheet", "video")
+DEFAULT_SHORT_THRESHOLD_SEC = 2.0
 
 # Ordered font fallback chain favoring CJK + Latin coverage on macOS,
 # with cross-platform fallbacks for Linux and Windows.
@@ -39,6 +42,7 @@ class Config:
     model: str
     font_path: str | None
     cache_dir: Path
+    short_threshold_sec: float = DEFAULT_SHORT_THRESHOLD_SEC
 
 
 def resolve_font_path(override: str | None = None) -> str | None:
@@ -63,11 +67,42 @@ def resolve_font_path(override: str | None = None) -> str | None:
     return None
 
 
+def resolve_short_threshold(override: float | None = None) -> float:
+    """Resolve short-clip fast-path threshold (seconds) from CLI override or env."""
+    if override is not None:
+        if override < 0:
+            raise ValueError(
+                f"short_threshold must be >= 0, got {override}."
+            )
+        return float(override)
+
+    raw_env = os.environ.get("ONE_SEC_SHORT_THRESHOLD_SEC")
+    if raw_env:
+        try:
+            parsed = float(raw_env.strip())
+            if parsed >= 0:
+                return parsed
+            logger.warning(
+                "ONE_SEC_SHORT_THRESHOLD_SEC must be >= 0 (got %r); using default %.1fs.",
+                raw_env,
+                DEFAULT_SHORT_THRESHOLD_SEC,
+            )
+        except ValueError:
+            logger.warning(
+                "Invalid ONE_SEC_SHORT_THRESHOLD_SEC (%r); using default %.1fs.",
+                raw_env,
+                DEFAULT_SHORT_THRESHOLD_SEC,
+            )
+
+    return DEFAULT_SHORT_THRESHOLD_SEC
+
+
 def load_config(
     *,
     model_override: str | None = None,
     font_override: str | None = None,
     cache_dir_override: Path | str | None = None,
+    short_threshold_override: float | None = None,
     dotenv_path: Path | None = None,
 ) -> Config:
     """Load `.env` (if present) and construct runtime configuration."""
@@ -76,6 +111,7 @@ def load_config(
     api_key = os.environ.get("GEMINI_API_KEY") or None
     model = model_override or os.environ.get("ONE_SEC_MODEL") or DEFAULT_MODEL
     font_path = resolve_font_path(override=font_override)
+    short_threshold_sec = resolve_short_threshold(override=short_threshold_override)
 
     if cache_dir_override is not None:
         cache_dir = Path(cache_dir_override)
@@ -88,4 +124,5 @@ def load_config(
         model=model,
         font_path=font_path,
         cache_dir=cache_dir,
+        short_threshold_sec=short_threshold_sec,
     )
