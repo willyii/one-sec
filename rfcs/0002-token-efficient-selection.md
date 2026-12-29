@@ -1,6 +1,6 @@
 # RFC-0002: Token-Efficient AI Selection (Short-Clip Fast Path & Contact Sheets)
 
-- **Status**: Draft
+- **Status**: Approved
 - **Author**: WillYii / Agent
 - **Created**: 2026-12-28
 - **Updated**: 2026-12-28
@@ -59,7 +59,7 @@ When eligible:
 #### Tier 2: Timestamped Contact-Sheet Selection
 
 For days that require Gemini (multiple clips, or a single clip `> short_threshold`):
-1. For each candidate clip, run local `ffmpeg` to sample `N` evenly spaced frames (default `N = 9` for a `3x3` grid, or `12` for `4x3` when `duration_sec > 20s`, clamped so interval `>= 1.0s`).
+1. For each candidate clip, run local `ffmpeg` to sample `N` evenly spaced frames: `3x3` (9 frames) for clips `<= 20s`, and `4x4` (16 frames) for clips `> 20s` (clamped so interval `>= 1.0s` for shorter clips).
 2. Burn a small high-contrast timestamp label (e.g., `04.5s`) onto each tile and assemble into a single compact JPEG (`~1280px` wide, quality `80`, typically `80–180 KB`) in a temporary directory.
 3. Send the candidate contact-sheet JPEG(s) inline as `types.Part.from_bytes(data=..., mime_type="image/jpeg")` alongside the structured prompt asking Gemini for:
    - `selected_index` (which candidate's contact sheet looks best),
@@ -98,7 +98,9 @@ For days that require Gemini (multiple clips, or a single clip `> short_threshol
 
 ## 8. Open Questions
 
-- [ ] Should the contact-sheet tile count default to `3x3` (9 frames) for clips `<= 20s` and `4x4` (16 frames) for longer clips, or a fixed `3x4` (12 frames) for simplicity?
+*(All resolved prior to approval.)*
+
+- [x] **Contact-sheet grid size**: Adaptive — `3x3` (9 frames) for clips `<= 20s`, and `4x4` (16 frames) for clips `> 20s`.
 
 ## 9. Implementation Notes
 

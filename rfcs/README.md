@@ -41,4 +41,4 @@ Design documents for `one-sec`. Every significant architectural decision, new co
 
 | RFC | Title | Status | Depends On | Created | Updated |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [0002](./0002-token-efficient-selection.md) | Token-Efficient AI Selection (Short-Clip Fast Path & Contact Sheets) | Draft | 0001 | 2026-12-28 | 2026-12-28 |
+| [0002](./0002-token-efficient-selection.md) | Token-Efficient AI Selection (Short-Clip Fast Path & Contact Sheets) | Approved | 0001 | 2026-12-28 | 2026-12-28 |
