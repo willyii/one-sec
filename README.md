@@ -49,7 +49,7 @@ Drop videos from your iPhone into **Files → iCloud Drive → `one-sec` → `in
 ./run.sh
 ```
 
-That's it. `./run.sh` runs `uv run one-sec build --sync --deliver` — syncing new clips, selecting highlights for new days, and writing updated `YYYY-MM.mp4` and `YYYY.mp4` reels into **iCloud Drive → `one-sec` → `reels`**. Unchanged past months are skipped automatically.
+That's it. `./run.sh` runs `uv run one-sec build --sync --deliver --adaptive` — syncing new clips, letting AI pick adaptive `1.5s–3.0s` highlights for new days, and writing updated `YYYY-MM.mp4` and `YYYY.mp4` reels into **iCloud Drive → `one-sec` → `reels`**. Unchanged past months are skipped automatically.
 
 > Prefer a local folder without iCloud? Run `uv run one-sec build ./path/to/videos --out output/reel.mp4`.
 
@@ -59,8 +59,8 @@ Pass any flag directly to `./run.sh` (or set the matching variable in `.env`):
 
 | Want to… | Example |
 | :--- | :--- |
-| **Use 2-second clips** (great for monthly reels) | `./run.sh --clip-duration 2.0` *(or `ONE_SEC_CLIP_DURATION=2.0` in `.env`)* |
-| **Let AI vary clip length (1.5s–3.0s)** | `./run.sh --adaptive` *(pair with `--mode video` for motion/audio pacing)* |
+| **Use a fixed 1s or 2s cut instead of adaptive** | `uv run one-sec build --sync --deliver --clip-duration 2.0` *(or `1.0`)* |
+| **Tune adaptive duration range (`1.5s–3.0s` default)** | `./run.sh --min-duration 1.5 --max-duration 3.0` *(pair with `--mode video` for motion/audio pacing)* |
 | **Add short AI captions per day** | `./run.sh --ai-note` |
 | **Add your own caption from mobile** | Save a matching `<video_stem>.txt` next to the video *(always takes priority over `--ai-note`)* |
 | **Hand-edit a day's clip or note** | Edit `manifest.json` and set `"locked": true` so future runs never overwrite it |

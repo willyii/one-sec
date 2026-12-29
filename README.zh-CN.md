@@ -49,7 +49,7 @@ mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 ./run.sh
 ```
 
-`./run.sh` 会自动执行 `uv run one-sec build --sync --deliver`：同步新视频、为新日期选出高光片段、并只重建有变化的 `YYYY-MM.mp4` 和 `YYYY.mp4` 输出到 **iCloud 云盘 → `one-sec` → `reels`**。没有变化的旧月份会自动跳过。
+`./run.sh` 会自动执行 `uv run one-sec build --sync --deliver --adaptive`：同步新视频、由 AI 按 `1.5s–3.0s` 自适应时长为新日期挑出高光片段、并只重建有变化的 `YYYY-MM.mp4` 和 `YYYY.mp4` 输出到 **iCloud 云盘 → `one-sec` → `reels`**。没有变化的旧月份会自动跳过。
 
 > 如果不用 iCloud，只想直接处理本地文件夹，也可以直接跑：`uv run one-sec build ./你的视频目录 --out output/reel.mp4`。
 
@@ -59,8 +59,8 @@ mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 
 | 需求 | 用法示例 |
 | :--- | :--- |
-| **每段用 2 秒**（月度回顾更从容） | `./run.sh --clip-duration 2.0` *（或在 `.env` 设 `ONE_SEC_CLIP_DURATION=2.0`）* |
-| **让 AI 动态选时长（1.5s–3.0s）** | `./run.sh --adaptive` *（搭配 `--mode video` 对画面动作与声音节奏更准）* |
+| **改用固定时长（如 1 秒或 2 秒）** | `uv run one-sec build --sync --deliver --clip-duration 2.0` *（或 `1.0`）* |
+| **调整自适应时长区间（默认 `1.5s–3.0s`）** | `./run.sh --min-duration 1.5 --max-duration 3.0` *（搭配 `--mode video` 对画面动作与声音节奏更准）* |
 | **让 AI 自动写一句日记备注** | `./run.sh --ai-note` |
 | **自己从手机写备注** | 在视频旁边放同名 `<视频名>.txt` *（优先级永远高于 `--ai-note`）* |
 | **手动微调某一天并防覆盖** | 直接编辑 `manifest.json` 并将该天的 `"locked"` 设为 `true` |

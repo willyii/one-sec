@@ -11,8 +11,8 @@ cd "$SCRIPT_DIR"
 #   3. AI-select the best highlight clip for each unselected day
 #   4. Render & deliver monthly (YYYY-MM.mp4) and yearly/YTD (YYYY.mp4) reels to iCloud Drive/one-sec/reels/
 #
-# Tip: Put persistent defaults like ONE_SEC_CLIP_DURATION=2.0 in .env,
+# Tip: Customize adaptive bounds in .env (ONE_SEC_MIN_DURATION / ONE_SEC_MAX_DURATION),
 # or pass extra flags directly, e.g.:
-#   ./run.sh --clip-duration 2.0 --ai-note
-#   ./run.sh --adaptive --min-duration 1.5 --max-duration 3.0
-exec uv run one-sec build --sync --deliver "$@"
+#   ./run.sh --ai-note
+#   ./run.sh --min-duration 1.5 --max-duration 3.0 --mode video
+exec uv run one-sec build --sync --deliver --adaptive "$@"
