@@ -118,7 +118,7 @@ def test_select_video_mode_multi_clip_clamping_cleanup_and_ai_note(tmp_path: Pat
     assert day.selected.path == "2026-12-28/b.mp4"
     assert day.selected.start_sec <= 2.1  # clamped to duration - 1.0 (~2.0)
     assert day.selected.duration_sec == 1.0
-    assert day.selected.overlay_position == "top_right"
+    assert day.selected.overlay_position == "bottom_left"
     assert day.selected.source == "ai"
     assert day.note is None  # ai_note=False must NOT set note
 
@@ -302,7 +302,7 @@ def test_short_clip_with_ai_note_sends_single_inline_jpeg(tmp_path: Path) -> Non
     day = load_manifest(manifest_path).days["2026-12-28"]
     assert day.selected is not None
     assert day.selected.source == "ai"
-    assert day.selected.overlay_position == "top_left"
+    assert day.selected.overlay_position == "bottom_left"
     assert day.selected.duration_sec == 1.0
     assert 0.25 <= day.selected.start_sec <= 0.35
     assert day.note == "Quick coffee break"

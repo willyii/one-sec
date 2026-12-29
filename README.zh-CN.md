@@ -72,7 +72,7 @@ mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 <summary><strong>为什么做 <code>one-sec</code>？（设计亮点）</strong></summary>
 
 - **本地优先，无订阅锁定**：所有原始素材和成片都留在你的 Mac 和 iCloud Drive 里；每一天的剪辑决策都记录在可读可改的 `manifest.json` 中，随时微调或锁定。
-- **极省 Token 的 AI 选片**：短单视频日期自动走零 Token 快速通道；较长或多段素材采用带时间戳的缩略图拼图（节省 >90% Gemini Token），自动选出最佳片段、时长和避开人脸的日期角标位置。
+- **极省 Token 的 AI 选片**：短单视频日期自动走零 Token 快速通道；较长或多段素材采用带时间戳的缩略图拼图（节省 >90% Gemini Token），自动选出最佳片段与高光时长。
 - **电影感 16:9 渲染**：自动将竖屏和横屏手机视频统一成 `1920x1080` 30fps MP4，竖屏带模糊背景填充，叠加日期/备注文字，并对环境音做响度均衡与平滑淡入淡出。
 - **增量月度 + 年度交付**：月度（`YYYY-MM.mp4`）与年度（`YYYY.mp4`）合集共享按天片段缓存，未变化的周期自动跳过，不重复转码也不重复上传。
 

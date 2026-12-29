@@ -11,7 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -26,7 +26,6 @@ from one_sec.config import (
 )
 from one_sec.manifest import (
     DEFAULT_OVERLAY_POSITION,
-    VALID_OVERLAY_POSITIONS,
     Candidate,
     DayEntry,
     Selection,
@@ -62,15 +61,6 @@ class GeminiSelectionResponse(BaseModel):
         description=(
             "Target clip duration in seconds (used in adaptive mode, snapped to 0.5s "
             "increments within [min_duration, max_duration]). Set to null in fixed mode."
-        ),
-    )
-    overlay_position: Literal[
-        "bottom_left", "bottom_right", "top_left", "top_right"
-    ] = Field(
-        default="bottom_left",
-        description=(
-            "Corner for the date/note overlay that avoids covering faces, "
-            "primary subjects, or key visual content during the selected window."
         ),
     )
     reason: str = Field(
@@ -168,9 +158,6 @@ def _build_prompt(
                 f"Use shorter durations (closer to {min_label}) for quieter or static scenes",
                 f"and longer durations (up to {max_label}) for lively motion, dialogue, or",
                 "action-rich moments.",
-                "Also choose `overlay_position` from bottom_left, bottom_right, top_left,",
-                "top_right so a small date stamp will NOT cover faces, primary subjects,",
-                "or key visual content during that selected window.",
                 "Provide a brief `reason` explaining your choice.",
             ]
         )
@@ -183,9 +170,6 @@ def _build_prompt(
                 f"expressive, visually clear, and memorable {dur_label} window (`start_sec`)",
                 f"with {dur_label} of sustained good content.",
                 "Set `duration_sec` to null.",
-                "Also choose `overlay_position` from bottom_left, bottom_right, top_left,",
-                "top_right so a small date stamp will NOT cover faces, primary subjects,",
-                f"or key visual content during that {dur_label} window.",
                 "Provide a brief `reason` explaining your choice.",
             ]
         )
@@ -228,9 +212,7 @@ def _build_contact_sheet_prompt(
                 f"Use coarse scene-tier sizing: static/scenery -> {min_label}, "
                 f"active people/motion -> {max_label}.",
                 "Inspect the chosen tile and subsequent tile(s) covering "
-                "[start_sec, start_sec + duration_sec] for visual continuity and choose",
-                "`overlay_position` from bottom_left, bottom_right, top_left, top_right so a",
-                "small date stamp will NOT cover faces, primary subjects, or key visual content.",
+                "[start_sec, start_sec + duration_sec] for visual continuity.",
                 "Provide a brief `reason` explaining your choice.",
             ]
         )
@@ -243,9 +225,7 @@ def _build_contact_sheet_prompt(
                 "Choose the single best candidate clip (`selected_index`) and set `start_sec` to the",
                 f"timestamp of the best {dur_label} highlight based on the printed tile timestamps.",
                 f"Inspect the chosen tile and subsequent tile(s) covering [start_sec, start_sec + {dur_label}]",
-                "for sustained visual continuity and choose `overlay_position` from bottom_left,",
-                "bottom_right, top_left, top_right so a small date stamp will NOT cover faces,",
-                f"primary subjects, or key visual content across the full {dur_label} window.",
+                "for sustained visual continuity.",
                 "Set `duration_sec` to null.",
                 "Provide a brief `reason` explaining your choice.",
             ]
@@ -266,7 +246,7 @@ def _build_single_frame_note_prompt(
     start_sec: float,
     duration_sec: float = DEFAULT_CLIP_DURATION_SEC,
 ) -> str:
-    """Build prompt for single-frame short-clip `--ai-note` + `overlay_position` inference."""
+    """Build prompt for single-frame short-clip `--ai-note` inference."""
     return "\n".join(
         [
             f"You are curating a personal everyday video journal for {day.date}.",
@@ -274,8 +254,6 @@ def _build_single_frame_note_prompt(
             f"(duration: {candidate.duration_sec:.2f}s, {candidate.width}x{candidate.height}).",
             "",
             f"Set `selected_index` to 0, `start_sec` to {start_sec:.2f}, and `duration_sec` to {duration_sec:.2f}.",
-            "Choose `overlay_position` from bottom_left, bottom_right, top_left, top_right",
-            "so a small date stamp will NOT cover faces, primary subjects, or key visual content.",
             "Provide a brief `reason` describing the scene.",
             f"Write a concise, natural one-line caption in `note` (<= {MAX_NOTE_LENGTH} characters).",
         ]
@@ -494,18 +472,13 @@ def _select_single_frame_note(
     )
 
     parsed = _parse_response(response)
-    overlay_position = (
-        parsed.overlay_position
-        if parsed.overlay_position in VALID_OVERLAY_POSITIONS
-        else DEFAULT_OVERLAY_POSITION
-    )
     reason = parsed.reason.strip() if parsed.reason else None
 
     selection = Selection(
         path=candidate.path,
         start_sec=start_sec,
         duration_sec=duration_sec,
-        overlay_position=overlay_position,
+        overlay_position=DEFAULT_OVERLAY_POSITION,
         source="ai",
         ai_reason=reason,
     )
@@ -575,18 +548,13 @@ def _select_contact_sheet(
         day.date,
         target_duration=target_duration,
     )
-    overlay_position = (
-        parsed.overlay_position
-        if parsed.overlay_position in VALID_OVERLAY_POSITIONS
-        else DEFAULT_OVERLAY_POSITION
-    )
     reason = parsed.reason.strip() if parsed.reason else None
 
     selection = Selection(
         path=chosen.path,
         start_sec=start_sec,
         duration_sec=duration_sec,
-        overlay_position=overlay_position,
+        overlay_position=DEFAULT_OVERLAY_POSITION,
         source="ai",
         ai_reason=reason,
     )
@@ -661,18 +629,13 @@ def _select_video(
         day.date,
         target_duration=target_duration,
     )
-    overlay_position = (
-        parsed.overlay_position
-        if parsed.overlay_position in VALID_OVERLAY_POSITIONS
-        else DEFAULT_OVERLAY_POSITION
-    )
     reason = parsed.reason.strip() if parsed.reason else None
 
     selection = Selection(
         path=chosen.path,
         start_sec=start_sec,
         duration_sec=duration_sec,
-        overlay_position=overlay_position,
+        overlay_position=DEFAULT_OVERLAY_POSITION,
         source="ai",
         ai_reason=reason,
     )
@@ -852,7 +815,7 @@ def select_days(
                 on_progress(
                     f"  [select {done_count}/{total_eligible}] {date_key} -> "
                     f"{selection.path} @ {selection.start_sec:.2f}s "
-                    f"({selection.duration_sec:.2f}s, {selection.overlay_position})"
+                    f"({selection.duration_sec:.2f}s)"
                 )
 
     if effective_workers == 1:

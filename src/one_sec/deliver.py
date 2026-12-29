@@ -219,7 +219,7 @@ def compute_period_fingerprint(
                 "source_sha256": source_sha256,
                 "start_sec": round(sel.start_sec, 3),
                 "duration_sec": round(sel.duration_sec, 3),
-                "overlay_position": sel.overlay_position,
+                "overlay_position": "bottom_left",
                 "note": day.note or "",
             }
         )

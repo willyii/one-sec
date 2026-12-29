@@ -89,7 +89,7 @@ def _compute_segment_cache_key(
         "sha256": source_sha256,
         "start_sec": round(day.selected.start_sec, 3),
         "duration_sec": round(day.selected.duration_sec, 3),
-        "overlay_position": day.selected.overlay_position,
+        "overlay_position": DEFAULT_OVERLAY_POSITION,
         "note": day.note or "",
         "font_path": font_path or "",
         "width": width,
@@ -267,7 +267,7 @@ def _render_segment(
         video_filter = _build_video_filter(
             width=width,
             height=height,
-            overlay_position=sel.overlay_position,
+            overlay_position=DEFAULT_OVERLAY_POSITION,
             date_textfile=date_file,
             note_textfile=note_file,
             font_path=font_path,

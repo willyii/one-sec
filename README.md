@@ -72,7 +72,7 @@ Pass any flag directly to `./run.sh` (or set the matching variable in `.env`):
 <summary><strong>Why <code>one-sec</code>? (Design Highlights)</strong></summary>
 
 - **Zero lock-in, 100% local**: Your raw clips and reels stay on your Mac and iCloud Drive. Every cut lives in a plain `manifest.json` you can edit or lock anytime.
-- **Token-efficient AI curation**: Short single-clip days use a zero-token fast path; longer or multi-clip days use compact timestamped contact sheets (>90% fewer Gemini tokens) to choose the best clip, window, and non-occluding date corner.
+- **Token-efficient AI curation**: Short single-clip days use a zero-token fast path; longer or multi-clip days use compact timestamped contact sheets (>90% fewer Gemini tokens) to choose the best clip and highlight window.
 - **Cinematic 16:9 rendering**: Normalizes portrait and landscape phone clips into `1920x1080` 30fps MP4s with blurred background fill, date/note overlays, and smooth loudness-normalized audio.
 - **Incremental monthly & YTD delivery**: Reuses per-day segment caches across monthly (`YYYY-MM.mp4`) and yearly (`YYYY.mp4`) reels and skips unchanged periods automatically.
 
