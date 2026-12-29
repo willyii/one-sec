@@ -1,203 +1,146 @@
 # one-sec
 
-> A personal, subscription-free "1 second everyday" video journal — designed to stay present and own every clip.
+**English** | [简体中文](./README.zh-CN.md)
 
-**Current Release:** `v0.1.0` · **Workflow:** RFC-first ([`rfcs/`](./rfcs/README.md), [`AGENTS.md`](./AGENTS.md))
+> A personal, subscription-free "1 second everyday" video journal — own every clip, let AI pick the highlights, and watch your monthly & yearly reels right on your phone.
 
-## What Is This?
+## Why `one-sec`?
 
-`one-sec` is a local-first, manifest-driven CLI that turns a folder of raw daily videos into a continuous `1920x1080` (16:9) video reel:
+- **Zero lock-in, 100% local**: Your videos stay on your Mac and iCloud Drive. Every cut lives in a plain `manifest.json` you can edit or lock anytime.
+- **Token-efficient AI curation**: Short single-clip days use a zero-token fast path; longer or multi-clip days use compact contact sheets (>90% fewer Gemini tokens) to pick the best clip, window, and non-occluding date corner.
+- **Cinematic 16:9 output**: Mix portrait and landscape phone clips into `1920x1080` 30fps MP4s with blurred background fill, date/note overlays, and smooth loudness-normalized audio.
+- **Automatic monthly & YTD reels**: Run one command whenever you feel like it — `one-sec` updates only the changed monthly (`YYYY-MM.mp4`) and yearly (`YYYY.mp4`) reels directly in your iCloud Drive.
 
-- **Token-efficient AI selection**: Automatically uses a zero-token fast path for short single-clip days (dynamically scaled to `max(2.0, target_upper + 1.0)` when `--short-threshold` is unset) and compact timestamped JPEG contact sheets for longer or multi-clip days — cutting Gemini token usage by >90% while picking the best clip, configurable clip window (`1.0s` default, or `--adaptive` `1.5s–3.0s`), non-occluding `overlay_position`, and optional `--ai-note`. Full raw video upload remains available via `--mode video`.
-- **Non-destructive & editable**: Every decision lives in a human-readable `manifest.json`. Tweak timestamps, notes, or corners anytime and set `"locked": true` to protect manual choices.
-- **Cinematic 16:9 rendering**: Normalizes portrait and landscape phone footage into `1920x1080` 30fps H.264 with blurred background fill, date stamps, optional notes, and loudness-normalized ambient audio with smooth edge micro-fades (`30ms` on `< 1.5s` clips, `45–60ms` on `>= 1.5s` clips).
+## How It Works
+
+```text
+iPhone (drop clips anytime) ──▶ iCloud Drive/one-sec/inbox/
+                                         │
+                                  run ./run.sh on Mac
+                                         │
+iPhone Files App (watch)    ◀── iCloud Drive/one-sec/reels/
+                                  ├── 2026.mp4      (YTD)
+                                  └── 2026-12.mp4   (Monthly)
+```
 
 ## Quick Start
 
 ### 1. Prerequisites
 
-- [uv](https://docs.astral.sh/uv/) (Python 3.11+ managed automatically)
-- `ffmpeg` and `ffprobe` on `PATH` (`brew install ffmpeg`)
+- [uv](https://docs.astral.sh/uv/) (manages Python 3.11+ automatically)
+- `ffmpeg` and `ffprobe` (`brew install ffmpeg`)
+- A Google [Gemini API key](https://aistudio.google.com/apikey)
+
+### 2. Install & Configure
 
 ```bash
-cp .env.example .env
-# Add your GEMINI_API_KEY to .env
+git clone https://github.com/willyii/one-sec.git
+cd one-sec
 uv sync
+
+cp .env.example .env
+# Edit .env and set GEMINI_API_KEY=...
 ```
 
-### 2. Run the Pipeline
+Create your iCloud Drive drop folder (once):
 
 ```bash
-# One-shot: scan -> AI select -> render 16:9 reel
-uv run one-sec build ./media/inbox --out output/reel.mp4
-
-# Optionally let AI draft a short note per day
-uv run one-sec build ./media/inbox --ai-note --out output/reel.mp4
-
-# Or run each stage individually
-uv run one-sec scan ./media/inbox
-uv run one-sec select --ai-note
-uv run one-sec render --from 2026-12-01 --to 2026-12-31 --out output/dec-2026.mp4
-
-# Customize selection strategy (`auto` default, `contact-sheet`, or legacy `video`)
-uv run one-sec select --mode auto --short-threshold 2.0
-uv run one-sec select --mode video  # upload full raw videos via Gemini File API
-
-# Flexible clip duration (fixed 2.0s recommended for monthly reels)
-uv run one-sec build ./media/inbox --clip-duration 2.0 --out output/monthly-2s.mp4
-
-# Opt-in AI-adaptive clip duration (snapped to 0.5s increments within [min, max])
-uv run one-sec select --adaptive --min-duration 1.5 --max-duration 3.0
-uv run one-sec select --adaptive --mode video  # most accurate for audio/motion-aware pacing
+mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox"
 ```
 
-### 3. Flexible Clip Duration Options
+### 3. Run Anytime
 
-Both `one-sec select` and `one-sec build` support configurable clip durations (while `one-sec render` always renders the exact `duration_sec` recorded per day in `manifest.json`):
-
-| CLI Flag | Environment Variable | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `--clip-duration <sec>` | `ONE_SEC_CLIP_DURATION` | `1.0` | Fixed target clip duration in seconds (valid range `0.5`–`5.0`). Cannot be combined with `--adaptive`. |
-| `--adaptive` | *(CLI flag only)* | `False` | Let Gemini pick per-day durations within `[--min-duration, --max-duration]`, snapped to `0.5s` increments. |
-| `--min-duration <sec>` | `ONE_SEC_MIN_DURATION` | `1.5` | Lower bound for `--adaptive` mode (`0.5 <= min <= max <= 5.0`). |
-| `--max-duration <sec>` | `ONE_SEC_MAX_DURATION` | `3.0` | Upper bound for `--adaptive` mode (`0.5 <= min <= max <= 5.0`). |
-| `--short-threshold <sec>` | `ONE_SEC_SHORT_THRESHOLD_SEC` | *dynamic* | Zero-token fast path threshold. When unset, scales automatically to `max(2.0, target_upper + 1.0)` (e.g., `2.0s` for `1.0s` clips, `3.0s` for `2.0s` clips, `4.0s` for `--adaptive --max-duration 3.0`). Set to `0` to disable. |
-
-> **Tip:** In `contact-sheet` mode, `--adaptive` uses coarse visual scene-tier sizing (static scenery toward `--min-duration`, active motion toward `--max-duration`). For the most accurate audio- and motion-aware adaptive pacing, pair `--adaptive` with `--mode video`.
-
-### 4. Mobile Ingestion (`one-sec sync`) & Sidecar Captions
-
-Eliminate manual AirDropping by dropping iPhone clips into `iCloud Drive/one-sec/inbox/` and pulling them incrementally into your local workspace:
+Drop videos from your iPhone into **Files → iCloud Drive → `one-sec` → `inbox`**, then run:
 
 ```bash
-# Preflight check (verifies source folder, counts pending .icloud stubs, checks inbox)
-uv run one-sec sync --check
-
-# Preview what would be copied without mutating files or state
-uv run one-sec sync --dry-run
-
-# Sync new clips + <stem>.txt sidecars from iCloud Drive into ./media/inbox
-uv run one-sec sync
-
-# Override adapter or directories
-uv run one-sec sync --source folder --from-dir ~/Desktop/clips --inbox ./media/inbox
-
-# Full end-to-end pipeline: sync -> scan -> select -> render
-uv run one-sec build ./media/inbox --sync --out output/reel.mp4
-
-# One-command monthly/YTD routine: sync -> scan -> select -> deliver to iCloud Drive
-uv run one-sec build --sync --deliver
+./run.sh
 ```
 
-| CLI Flag | Environment Variable | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `--source <name>` | `ONE_SEC_SYNC_SOURCE` | `icloud-drive` | Ingestion adapter (`icloud-drive` or `folder`). |
-| `--from-dir <path>` | `ONE_SEC_SYNC_DIR` | `~/Library/Mobile Documents/com~apple~CloudDocs/one-sec/inbox` | Upstream folder to pull videos and sidecars from. |
-| `--inbox <path>` | `ONE_SEC_INBOX_DIR` | `media/inbox` | Local staging inbox directory. |
-| `--dry-run` | *(CLI flag only)* | `False` | Report what would be synced without copying files or updating `.one-sec-ingest.json`. |
-| `--check` | *(CLI flag only)* | `False` | Run preflight diagnostics and exit `0` if healthy or `1` with actionable hints. |
+That's it. `./run.sh` runs `uv run one-sec build --sync --deliver` — syncing new clips, selecting highlights for new days, and writing updated `YYYY-MM.mp4` and `YYYY.mp4` reels into **iCloud Drive → `one-sec` → `reels`**.
 
-#### Sidecar Captions (`<video_stem>.txt`) & Note Precedence
+> Prefer to use a local folder without iCloud? Just run `uv run one-sec build ./path/to/videos --out output/reel.mp4`.
 
-Place a UTF-8 text file alongside any video with the same filename stem (e.g., `2026-12-28_183000.mov` + `2026-12-28_183000.txt`). During `one-sec scan`, non-empty sidecars are whitespace-normalized, truncated to 60 characters, and imported into `DayEntry.note`.
+## Common Customizations
 
-Note precedence is strictly enforced:
+Pass any flag directly to `./run.sh` (or set the matching variable in `.env`):
 
-> **Manual / Existing Note > Imported Sidecar Caption > AI Note (`--ai-note`)**
+| Want to… | Example |
+| :--- | :--- |
+| **Use 2-second clips** (great for monthly reels) | `./run.sh --clip-duration 2.0` *(or `ONE_SEC_CLIP_DURATION=2.0` in `.env`)* |
+| **Let AI vary clip length (1.5s–3.0s)** | `./run.sh --adaptive` *(pair with `--mode video` for motion/audio pacing)* |
+| **Add short AI captions per day** | `./run.sh --ai-note` |
+| **Add your own caption from mobile** | Save a matching `<video_stem>.txt` next to the video *(always takes priority over `--ai-note`)* |
+| **Hand-edit a day's clip or note** | Edit `manifest.json` and set `"locked": true` so future runs never overwrite it |
 
-`one-sec scan` never overwrites an existing note, and `one-sec select --ai-note` skips caption generation for any day that already has a note (keeping short single-clip days with mobile captions on the zero-token fast path).
+## Advanced Reference
 
-#### 1-Tap iOS Shortcut Setup
+<details>
+<summary><strong>1-Tap iOS Shortcut Setup (Optional)</strong></summary>
 
-Create a Shortcut in the Apple **Shortcuts** app (enable **Show in Share Sheet** for *Media*):
+Create a Shortcut in the Apple **Shortcuts** app (enable **Show in Share Sheet** for *Media*) so saving a clip preserves its capture date and optionally attaches a caption:
 
-1. **Receive** *Media* input from Share Sheet (or use **Select Photos** for a Home Screen button).
+1. **Receive** *Media* input from Share Sheet (or **Select Photos** for a Home Screen icon).
 2. **Get Details of Photos Media** → **Creation Date** of *Shortcut Input*.
-3. **Format Date** → Custom format `yyyy-MM-dd_HHmmss` (preserves capture date even if iOS strips QuickTime metadata on export).
-4. **Save File** → Save *Shortcut Input* to `iCloud Drive/one-sec/inbox/` with **Subpath** set to `<Formatted Date>.<File Extension>` (disable *Ask Where to Save*).
-5. *(Optional caption)* **Ask for Input** (Text, prompt `"Caption (optional)"`) → **If** *Provided Input* has any value → **Save File** (*Provided Input*) to `iCloud Drive/one-sec/inbox/` with **Subpath** `<Formatted Date>.txt`.
+3. **Format Date** → Custom format `yyyy-MM-dd_HHmmss`.
+4. **Save File** → Save *Shortcut Input* to `iCloud Drive/one-sec/inbox/` with **Subpath** `<Formatted Date>.<File Extension>` (turn off *Ask Where to Save*).
+5. *(Optional caption)* **Ask for Input** (Text) → **If** *Provided Input* has any value → **Save File** (*Provided Input*) to `iCloud Drive/one-sec/inbox/` with **Subpath** `<Formatted Date>.txt`.
 
-#### Optional macOS `launchd` Automation
+</details>
 
-`one-sec` works great on-demand (e.g., running `one-sec build --sync` once a month or whenever you want a fresh reel). If you prefer hands-free periodic syncing on macOS, you can optionally install a `launchd` job using `StartCalendarInterval` (which macOS safely coalesces across sleep/wake, unlike noisy `WatchPaths`):
+<details>
+<summary><strong>Individual CLI Commands</strong></summary>
 
-1. Save the following plist to `~/Library/LaunchAgents/com.one-sec.sync.plist` (replace `<USER>` and `<REPO_PATH>`):
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.one-sec.sync</string>
-  <key>WorkingDirectory</key>
-  <string>/Users/&lt;USER&gt;/&lt;REPO_PATH&gt;</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/opt/homebrew/bin/uv</string>
-    <string>run</string>
-    <string>one-sec</string>
-    <string>sync</string>
-  </array>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>22</integer>
-    <key>Minute</key>
-    <integer>0</integer>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>/tmp/one-sec-sync.log</string>
-  <key>StandardErrorPath</key>
-  <string>/tmp/one-sec-sync.err.log</string>
-</dict>
-</plist>
-```
-
-2. Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.one-sec.sync.plist`. Overlapping runs are automatically prevented by `.one-sec.lock`.
-
-### 5. Monthly & Yearly (YTD) Mobile Reel Delivery (`one-sec deliver`)
-
-Publish monthly (`YYYY-MM.mp4`) and yearly/YTD (`YYYY.mp4`) reels directly to `iCloud Drive/one-sec/reels/` so you can watch them anytime on your iPhone with zero manual date flags or file copying:
+Every stage can also be run independently:
 
 ```bash
-# One-command routine (sync -> scan -> select -> deliver monthly & YTD reels)
-uv run one-sec build --sync --deliver
-
-# Deliver directly from an existing manifest.json
-uv run one-sec deliver
-
-# Preview which monthly/yearly reels would be rebuilt or skipped
-uv run one-sec deliver --dry-run
-
-# Force rebuild all monthly and yearly reels
-uv run one-sec deliver --force
-
-# Deliver to a custom folder
-uv run one-sec deliver --reels-dir ~/Desktop/reels
+uv run one-sec sync --check          # Check iCloud folder & pending .icloud stubs
+uv run one-sec sync --dry-run        # Preview new clips to stage
+uv run one-sec sync                  # Pull new clips into media/inbox
+uv run one-sec scan ./media/inbox    # Index videos & <stem>.txt captions into manifest.json
+uv run one-sec select --ai-note      # Run AI selection (--mode auto|contact-sheet|video)
+uv run one-sec render --from 2026-12-01 --to 2026-12-31 --out output/dec.mp4
+uv run one-sec deliver --dry-run     # Preview which YYYY-MM.mp4 & YYYY.mp4 reels will update
+uv run one-sec deliver               # Render & publish changed monthly/yearly reels
 ```
 
-| CLI Flag | Environment Variable | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `--reels-dir <path>` | `ONE_SEC_REELS_DIR` | `~/Library/Mobile Documents/com~apple~CloudDocs/one-sec/reels` | Destination folder for `YYYY-MM.mp4` and `YYYY.mp4` reels. |
-| `--dry-run` | *(CLI flag only)* | `False` | Preview planned deliveries without writing files or mutating `.one-sec-deliver.json`. |
-| `--force` | *(CLI flag only)* | `False` | Rebuild and re-deliver all periods even if fingerprints match. |
+</details>
 
-- **Incremental & cache-friendly**: Monthly reels are rendered first and yearly/YTD reels reuse 100% of `.one-sec-cache/` segments. Period fingerprints are tracked in `.one-sec-deliver.json` so unchanged past months/years are skipped automatically; if a `.mp4` is deleted from `reels/`, the next run restores it.
-- **Watching on iPhone**: Open the **Files** app → **iCloud Drive** → **one-sec** → **reels** and tap any `YYYY-MM.mp4` or `YYYY.mp4` to play (or add `reels/` to Favorites / a 1-tap Home Screen Shortcut).
+<details>
+<summary><strong>Environment Variables (<code>.env</code>)</strong></summary>
 
-## Test
+See [`.env.example`](./.env.example) for the full template:
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `GEMINI_API_KEY` | *(required for AI select)* | Google Gemini API key |
+| `ONE_SEC_MODEL` | `gemini-2.5-flash` | Gemini model name |
+| `ONE_SEC_FONT` | *(auto system CJK/Latin font)* | Custom `.ttf`/`.ttc` font for overlays |
+| `ONE_SEC_CLIP_DURATION` | `1.0` | Fixed clip duration (`0.5`–`5.0` sec) |
+| `ONE_SEC_MIN_DURATION` / `ONE_SEC_MAX_DURATION` | `1.5` / `3.0` | Bounds for `--adaptive` mode |
+| `ONE_SEC_SHORT_THRESHOLD_SEC` | *dynamic* | Zero-token fast path cutoff (`0` disables) |
+| `ONE_SEC_SYNC_DIR` | `~/Library/Mobile Documents/.../one-sec/inbox` | Upstream mobile drop folder |
+| `ONE_SEC_INBOX_DIR` | `media/inbox` | Local staging folder |
+| `ONE_SEC_REELS_DIR` | `~/Library/Mobile Documents/.../one-sec/reels` | Output folder for `YYYY-MM.mp4` & `YYYY.mp4` |
+
+</details>
+
+<details>
+<summary><strong>Optional macOS <code>launchd</code> Schedule</strong></summary>
+
+`one-sec` is designed to be run on-demand via `./run.sh`, but if you prefer scheduled syncing on macOS, save a `StartCalendarInterval` plist to `~/Library/LaunchAgents/com.one-sec.sync.plist` pointing `ProgramArguments` at `/path/to/one-sec/run.sh` (or `uv run one-sec sync`) and load it with:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.one-sec.sync.plist
+```
+
+Concurrent runs are automatically protected by `.one-sec.lock`.
+
+</details>
+
+## Development & Architecture
 
 ```bash
 uv run pytest -v
 ```
 
-## Development Workflow
-
-This project follows an RFC-driven workflow adapted from `nano-harness`:
-
-1. **Draft an RFC** in `rfcs/` using [`.agents/skills/draft-rfc/SKILL.md`](./.agents/skills/draft-rfc/SKILL.md) and [`rfcs/0000-template.md`](./rfcs/0000-template.md).
-2. **Review & Approve** (`Status: Approved`) before writing implementation code.
-3. **Implement & Verify** using [`.agents/skills/implement-rfc/SKILL.md`](./.agents/skills/implement-rfc/SKILL.md).
-
-See [`AGENTS.md`](./AGENTS.md) and [`rfcs/README.md`](./rfcs/README.md) for the full workflow and rules.
+This repository uses an RFC-first workflow — see [`rfcs/README.md`](./rfcs/README.md) for all design docs and [`AGENTS.md`](./AGENTS.md) for contribution rules.
