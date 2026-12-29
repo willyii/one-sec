@@ -23,7 +23,7 @@ Design documents for `one-sec`. Every significant architectural decision, new co
 
 ## RFC Index
 
-> **Append-only numbering**: Files remain flat in `rfcs/NNNN-*.md` with sequential IDs, grouped below by milestone/theme for readability. Next unused RFC number: `0002`.
+> **Append-only numbering**: Files remain flat in `rfcs/NNNN-*.md` with sequential IDs, grouped below by milestone/theme for readability. Next unused RFC number: `0003`.
 
 ### Template
 
@@ -36,3 +36,9 @@ Design documents for `one-sec`. Every significant architectural decision, new co
 | RFC | Title | Status | Depends On | Created | Updated |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [0001](./0001-core-architecture-and-local-pipeline.md) | Core Architecture & Local 1-Second Pipeline | Implemented | — | 2026-12-28 | 2026-12-28 |
+
+### Upcoming / Planned
+
+| RFC | Title | Status | Depends On | Created | Updated |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [0002](./0002-token-efficient-selection.md) | Token-Efficient AI Selection (Short-Clip Fast Path & Contact Sheets) | Draft | 0001 | 2026-12-28 | 2026-12-28 |
