@@ -2,7 +2,7 @@
 
 [English](./README.md) | **简体中文**
 
-`one-sec` 是一个本地优先、无订阅费的「每日一秒」视频日记工具。你的原始素材与成片 100% 留在自己的 Mac 和 iCloud Drive 里，由 Gemini 自动挑出每天的高光片段（结合短片快速通道与缩略图拼图，节省 >90% Token），并自动渲染 16:9 的月度与年度合集直达手机观看。
+灵感来自 Cesar Kuriyama 的经典 TED 演讲 [《One second every day（每日一秒）》](https://www.ted.com/talks/cesar_kuriyama_one_second_every_day)（[YouTube](https://www.youtube.com/watch?v=7uN4I1wEOXE)），`one-sec` 是一个本地优先、无订阅费的视频日记工具。你的原始素材与成片 100% 留在自己的 Mac 和 iCloud Drive 里，由 Gemini 自动挑出每天的高光片段（结合短片快速通道与缩略图拼图，节省 >90% Token），并自动渲染 16:9 的月度与年度合集直达手机观看。
 
 ## 如何上手
 

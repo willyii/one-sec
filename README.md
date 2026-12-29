@@ -2,7 +2,7 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-`one-sec` is a local-first, subscription-free "1 second everyday" video journal. You keep 100% ownership of your clips on your Mac and iCloud Drive, let Gemini pick the best daily highlights (with >90% token savings via contact sheets and a zero-token short-clip fast path), and automatically render cinematic 16:9 monthly and yearly reels ready to watch on your phone.
+Inspired by Cesar Kuriyama's TED Talk, [*One second every day*](https://www.ted.com/talks/cesar_kuriyama_one_second_every_day) ([YouTube](https://www.youtube.com/watch?v=7uN4I1wEOXE)), `one-sec` is a local-first, subscription-free video journal. You keep 100% ownership of your clips on your Mac and iCloud Drive, let Gemini pick the best daily highlights (with >90% token savings via contact sheets and a zero-token short-clip fast path), and automatically render cinematic 16:9 monthly and yearly reels ready to watch on your phone.
 
 ## Getting Started
 
