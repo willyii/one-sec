@@ -1,0 +1,302 @@
+"""Command-line interface for one-sec (`scan`, `select`, `render`, `build`)."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+from typing import Sequence
+
+from one_sec.config import (
+    DEFAULT_MANIFEST_PATH,
+    DEFAULT_OUTPUT_PATH,
+    load_config,
+)
+from one_sec.manifest import ManifestError
+from one_sec.renderer import RenderError, render_reel
+from one_sec.scanner import scan_inbox
+from one_sec.selector import SelectorError, select_days
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="one-sec",
+        description="Local-first, manifest-driven 1-second-everyday video journal CLI.",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Enable verbose debug logging.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # one-sec scan
+    p_scan = subparsers.add_parser(
+        "scan",
+        help="Recursively scan an inbox directory and merge candidates into manifest.json.",
+    )
+    p_scan.add_argument("inbox_dir", type=Path, help="Directory containing raw video clips.")
+    p_scan.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST_PATH,
+        help=f"Path to manifest.json (default: {DEFAULT_MANIFEST_PATH}).",
+    )
+
+    # one-sec select
+    p_select = subparsers.add_parser(
+        "select",
+        help="Use Gemini to pick the best clip and 1-second window for each unselected day.",
+    )
+    p_select.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST_PATH,
+        help=f"Path to manifest.json (default: {DEFAULT_MANIFEST_PATH}).",
+    )
+    p_select.add_argument(
+        "--date",
+        dest="date_filter",
+        default=None,
+        help="Select only a specific date (YYYY-MM-DD).",
+    )
+    p_select.add_argument(
+        "--ai-note",
+        action="store_true",
+        help="Ask Gemini to generate a concise caption (<= 60 chars) for each selected day.",
+    )
+    p_select.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-select unlocked days that already have a selection (never overwrites locked: true).",
+    )
+    p_select.add_argument(
+        "--model",
+        default=None,
+        help="Override Gemini model name (default: ONE_SEC_MODEL or gemini-2.5-flash).",
+    )
+
+    # one-sec render
+    p_render = subparsers.add_parser(
+        "render",
+        help="Render selected days into a 1920x1080 30fps compilation MP4.",
+    )
+    p_render.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST_PATH,
+        help=f"Path to manifest.json (default: {DEFAULT_MANIFEST_PATH}).",
+    )
+    p_render.add_argument(
+        "--from",
+        dest="date_from",
+        default=None,
+        help="Inclusive start date filter (YYYY-MM-DD).",
+    )
+    p_render.add_argument(
+        "--to",
+        dest="date_to",
+        default=None,
+        help="Inclusive end date filter (YYYY-MM-DD).",
+    )
+    p_render.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUTPUT_PATH,
+        help=f"Output MP4 path (default: {DEFAULT_OUTPUT_PATH}).",
+    )
+    p_render.add_argument(
+        "--font",
+        default=None,
+        help="Path to font file for date/note overlays (overrides ONE_SEC_FONT).",
+    )
+    p_render.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Directory for cached normalized per-day segments (default: .one-sec-cache).",
+    )
+
+    # one-sec build
+    p_build = subparsers.add_parser(
+        "build",
+        help="Run scan -> select -> render in sequence.",
+    )
+    p_build.add_argument("inbox_dir", type=Path, help="Directory containing raw video clips.")
+    p_build.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST_PATH,
+        help=f"Path to manifest.json (default: {DEFAULT_MANIFEST_PATH}).",
+    )
+    p_build.add_argument(
+        "--ai-note",
+        action="store_true",
+        help="Ask Gemini to generate a concise caption (<= 60 chars) for each selected day.",
+    )
+    p_build.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-select unlocked days that already have a selection.",
+    )
+    p_build.add_argument(
+        "--from",
+        dest="date_from",
+        default=None,
+        help="Inclusive start date filter for rendering (YYYY-MM-DD).",
+    )
+    p_build.add_argument(
+        "--to",
+        dest="date_to",
+        default=None,
+        help="Inclusive end date filter for rendering (YYYY-MM-DD).",
+    )
+    p_build.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUTPUT_PATH,
+        help=f"Output MP4 path (default: {DEFAULT_OUTPUT_PATH}).",
+    )
+    p_build.add_argument(
+        "--font",
+        default=None,
+        help="Path to font file for date/note overlays (overrides ONE_SEC_FONT).",
+    )
+    p_build.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Directory for cached normalized per-day segments (default: .one-sec-cache).",
+    )
+    p_build.add_argument(
+        "--model",
+        default=None,
+        help="Override Gemini model name (default: ONE_SEC_MODEL or gemini-2.5-flash).",
+    )
+
+    return parser
+
+
+def _cmd_scan(args: argparse.Namespace) -> int:
+    result = scan_inbox(args.inbox_dir, args.manifest)
+    print(
+        f"Scanned {result.scanned} file(s): "
+        f"{result.added} added, {result.skipped_duplicates} duplicate(s) skipped, "
+        f"{result.days_total} day(s) in {args.manifest}."
+    )
+    for rel_path, err in result.errors:
+        print(f"  [error] {rel_path}: {err}", file=sys.stderr)
+    return 0
+
+
+def _cmd_select(args: argparse.Namespace) -> int:
+    cfg = load_config(model_override=args.model)
+    result = select_days(
+        args.manifest,
+        date_filter=args.date_filter,
+        ai_note=args.ai_note,
+        force=args.force,
+        model=cfg.model,
+        api_key=cfg.gemini_api_key,
+    )
+    print(
+        f"Selection complete: {result.selected} selected, {result.skipped} skipped, "
+        f"{len(result.errors)} error(s)."
+    )
+    for date_key, err in result.errors:
+        print(f"  [error] {date_key}: {err}", file=sys.stderr)
+    return 1 if result.errors else 0
+
+
+def _cmd_render(args: argparse.Namespace) -> int:
+    cfg = load_config(
+        font_override=args.font,
+        cache_dir_override=args.cache_dir,
+    )
+    result = render_reel(
+        args.manifest,
+        args.out,
+        date_from=args.date_from,
+        date_to=args.date_to,
+        font_override=cfg.font_path,
+        cache_dir=cfg.cache_dir,
+    )
+    print(
+        f"Rendered {result.days_rendered} day(s) to {result.output_path} "
+        f"(cache: {result.cache_hits} hit(s), {result.cache_misses} rendered)."
+    )
+    return 0
+
+
+def _cmd_build(args: argparse.Namespace) -> int:
+    cfg = load_config(
+        model_override=args.model,
+        font_override=args.font,
+        cache_dir_override=args.cache_dir,
+    )
+    scan_res = scan_inbox(args.inbox_dir, args.manifest)
+    print(
+        f"[scan] {scan_res.scanned} file(s): {scan_res.added} added, "
+        f"{scan_res.skipped_duplicates} duplicate(s) skipped, {scan_res.days_total} day(s)."
+    )
+    for rel_path, err in scan_res.errors:
+        print(f"  [scan error] {rel_path}: {err}", file=sys.stderr)
+
+    sel_res = select_days(
+        args.manifest,
+        ai_note=args.ai_note,
+        force=args.force,
+        model=cfg.model,
+        api_key=cfg.gemini_api_key,
+    )
+    print(
+        f"[select] {sel_res.selected} selected, {sel_res.skipped} skipped, "
+        f"{len(sel_res.errors)} error(s)."
+    )
+    for date_key, err in sel_res.errors:
+        print(f"  [select error] {date_key}: {err}", file=sys.stderr)
+
+    render_res = render_reel(
+        args.manifest,
+        args.out,
+        date_from=args.date_from,
+        date_to=args.date_to,
+        font_override=cfg.font_path,
+        cache_dir=cfg.cache_dir,
+    )
+    print(
+        f"[render] {render_res.days_rendered} day(s) -> {render_res.output_path} "
+        f"(cache: {render_res.cache_hits} hit(s), {render_res.cache_misses} rendered)."
+    )
+    return 1 if sel_res.errors else 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.WARNING,
+        format="%(levelname)s: %(message)s",
+    )
+
+    try:
+        if args.command == "scan":
+            return _cmd_scan(args)
+        if args.command == "select":
+            return _cmd_select(args)
+        if args.command == "render":
+            return _cmd_render(args)
+        if args.command == "build":
+            return _cmd_build(args)
+        parser.error(f"Unknown command: {args.command}")
+    except (FileNotFoundError, ManifestError, SelectorError, RenderError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

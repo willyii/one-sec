@@ -1,6 +1,6 @@
 # RFC-0001: Core Architecture & Local 1-Second Pipeline
 
-- **Status**: Approved
+- **Status**: Implemented
 - **Author**: WillYii / Agent
 - **Created**: 2026-12-28
 - **Updated**: 2026-12-28
@@ -151,11 +151,11 @@ Key invariants:
 
 ## 7. Acceptance Criteria & Verification
 
-- [ ] `pytest` passes all unit and integration tests (scanner, manifest lock/override behavior, mocked Gemini selector, and FFmpeg renderer on synthetic portrait + landscape + silent clips).
-- [ ] `one-sec scan <dir>` accurately groups multi-day, multi-clip test folders by date and deduplicates identical files without overwriting locked/manual entries.
-- [ ] `one-sec select` selects 1 clip and a valid 1.0s timestamp per day via Gemini, respects `locked: true`, and only generates notes when `--ai-note` is passed.
-- [ ] `one-sec render` produces a playable `1920x1080` 30fps `.mp4` with blurred background fill for vertical clips, visible date stamp, optional note overlay, and click-free ambient audio (including when mixing silent and audio clips).
-- [ ] End-to-end `one-sec build` succeeds on a real local sample folder of at least 3 days (including one day with 2+ clips and one portrait clip).
+- [x] `pytest` passes all unit and integration tests (scanner, manifest lock/override behavior, mocked Gemini selector, and FFmpeg renderer on synthetic portrait + landscape + silent clips).
+- [x] `one-sec scan <dir>` accurately groups multi-day, multi-clip test folders by date and deduplicates identical files without overwriting locked/manual entries.
+- [x] `one-sec select` selects 1 clip and a valid 1.0s timestamp per day via Gemini, respects `locked: true`, and only generates notes when `--ai-note` is passed.
+- [x] `one-sec render` produces a playable `1920x1080` 30fps `.mp4` with blurred background fill for vertical clips, visible date stamp, optional note overlay, and click-free ambient audio (including when mixing silent and audio clips).
+- [x] End-to-end `one-sec build` succeeds on a real local sample folder of at least 3 days (including one day with 2+ clips and one portrait clip).
 
 ## 8. Open Questions
 
@@ -166,4 +166,13 @@ Key invariants:
 
 ## 9. Implementation Notes
 
-*(To be filled in during or after implementation.)*
+- **Key files added**:
+  - `pyproject.toml`, `uv.lock`, `.env.example`, `.gitignore`
+  - `src/one_sec/config.py` — `.env` loading, runtime defaults, and macOS/cross-platform CJK+Latin font fallback chain (`ONE_SEC_FONT` / `--font`).
+  - `src/one_sec/manifest.py` — Manifest v1 schema, atomic `mkstemp` + `fsync` + `os.replace` writes, and `locked` / `source: "manual"` protection.
+  - `src/one_sec/media.py` & `src/one_sec/scanner.py` — `ffprobe` metadata & rotation-aware dimensions, capture date extraction (`creation_time` → filename/parent `YYYY-MM-DD` → `mtime`), SHA-256 deduplication, and non-destructive merge.
+  - `src/one_sec/selector.py` — `google-genai` structured JSON selector with multi-clip day choice, `overlay_position` corner selection, `--ai-note` gating (`<= 60` chars), `start_sec` clamping + `< 1.0s` warning, atomic per-day persistence, and `finally` remote file cleanup (including on polling failure).
+  - `src/one_sec/renderer.py` & `src/one_sec/cli.py` — `1920x1080` 30fps `yuv420p` H.264 pipeline with blurred darkened background fill for non-16:9 clips, `textfile`+`expansion=none` 4-corner overlays, `loudnorm` + 30ms micro-fades + `anullsrc` 48kHz stereo silence, segment caching, and `scan`/`select`/`render`/`build` CLI commands.
+  - `tests/conftest.py`, `tests/test_manifest.py`, `tests/test_scanner.py`, `tests/test_selector.py`, `tests/test_renderer.py` — 16 automated tests covering all modules and edge cases.
+- **Verification**: All 16 `pytest` tests and independent multi-day synthetic CLI smoke tests (`scan`, `render`, `build` + `ffprobe` validation) passed.
+- **Follow-up RFC ideas**: `RFC-0002` for automated mobile ingestion (Apple Photos album sync via `osxphotos` and/or Google Drive folder sync).

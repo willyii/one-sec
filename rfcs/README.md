@@ -35,4 +35,4 @@ Design documents for `one-sec`. Every significant architectural decision, new co
 
 | RFC | Title | Status | Depends On | Created | Updated |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [0001](./0001-core-architecture-and-local-pipeline.md) | Core Architecture & Local 1-Second Pipeline | Approved | — | 2026-12-28 | 2026-12-28 |
+| [0001](./0001-core-architecture-and-local-pipeline.md) | Core Architecture & Local 1-Second Pipeline | Implemented | — | 2026-12-28 | 2026-12-28 |

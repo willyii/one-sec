@@ -18,6 +18,7 @@ Thumbs.db
 media/
 clips/
 output/
+.one-sec-cache/
 *.mp4
 *.mov
 *.mkv
