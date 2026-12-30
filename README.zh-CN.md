@@ -151,4 +151,4 @@ uv run pytest -v
 
 ## 开源协议
 
-本项目采用 [MIT + No Capture License (MITNC-1.1)](./LICENSE)（`LicenseRef-MITNC-1.1`）。
+本项目采用 [MIT License](./LICENSE)。

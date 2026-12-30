@@ -151,4 +151,4 @@ This repository uses an RFC-first workflow — see [`rfcs/README.md`](./rfcs/REA
 
 ## License
 
-Licensed under the [MIT + No Capture License (MITNC-1.1)](./LICENSE) (`LicenseRef-MITNC-1.1`).
+Licensed under the [MIT License](./LICENSE).
